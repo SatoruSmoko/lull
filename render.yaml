@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: lull-relay
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: echo "Lull relay has no build step"
+    startCommand: node relay/server.js
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: AGENT_KEY
+        sync: false

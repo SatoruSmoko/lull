@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en" data-mode="idle">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0d14" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'"
+    />
+    <title>Lull</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="stylesheet" href="/remote.css" />
+  </head>
+  <body>
+    <div class="bg-glow" aria-hidden="true"></div>
+
+    <section id="pair-view" class="pair-view" hidden>
+      <div class="pair-card">
+        <div class="pair-brand">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+          </svg>
+          <span>Lull</span>
+        </div>
+        <h1>Connect to your PC</h1>
+        <p class="pair-copy">
+          Open <strong>Phone</strong> in Lull on your PC, then enter the 8-character code shown there.
+        </p>
+        <form id="pair-form" novalidate autocomplete="off">
+          <label class="sr-only" for="pair-code">Pairing code</label>
+          <input
+            id="pair-code"
+            class="pair-input"
+            type="text"
+            inputmode="text"
+            autocapitalize="characters"
+            autocomplete="one-time-code"
+            spellcheck="false"
+            maxlength="9"
+            placeholder="XXXX-XXXX"
+            aria-describedby="pair-error"
+          />
+          <p id="pair-error" class="form-error" role="alert" hidden></p>
+          <button id="pair-submit" class="btn btn-primary btn-wide" type="submit">Connect</button>
+        </form>
+        <p class="pair-note">
+          Same Wi-Fi works directly; with the cloud relay enabled, this works from anywhere. If the relay was
+          asleep, the first connection can take up to a minute.
+        </p>
+      </div>
+    </section>
+
+    <div id="app-view" class="app-view" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+          </svg>
+          <span class="brand-name">Lull</span>
+          <span class="brand-tag">Phone</span>
+        </div>
+        <div id="connection" class="connection is-online" role="status" aria-live="polite">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="connection-label">Live</span>
+        </div>
+      </header>
+
+      <main class="content">
+        <div class="status-row" aria-label="Status">
+          <span class="chip chip-awake">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            PC &amp; servers awake
+          </span>
+          <span class="chip chip-display" id="chip-display">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="2" y="2.6" width="12" height="8.4" rx="1.8" />
+              <path d="M5.4 13.4h5.2M8 11v2.4" />
+            </svg>
+            <span id="chip-display-label">Displays on</span>
+          </span>
+        </div>
+
+        <section class="dial" aria-label="Sleep timer">
+          <div class="dial-glow" aria-hidden="true"></div>
+          <svg class="ring" viewBox="0 0 240 240" aria-hidden="true">
+            <defs>
+              <linearGradient id="ringGradient" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" />
+                <stop offset="1" />
+              </linearGradient>
+            </defs>
+            <circle class="ring-track" cx="120" cy="120" r="102" />
+            <circle class="ring-progress" id="ring-progress" cx="120" cy="120" r="102" />
+          </svg>
+          <div class="dial-center">
+            <div class="dial-icon" id="dial-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+              </svg>
+            </div>
+            <div class="dial-time" id="dial-time" role="timer">15:00</div>
+            <div class="dial-state" id="dial-state">No timer set</div>
+            <div class="dial-sub" id="dial-sub">Displays are on</div>
+          </div>
+        </section>
+
+        <p class="caption" id="caption" aria-live="polite"></p>
+
+        <section class="controls" aria-label="Timer controls">
+          <div id="panel-setup">
+            <div id="lull-actions" class="lull-actions" hidden>
+              <button id="btn-wake" class="btn btn-wake" type="button">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="2" y="2.6" width="12" height="8.4" rx="1.8" />
+                  <path d="M5.4 13.4h5.2M8 11v2.4M8 8.9V4.9M6.2 6.6 8 4.8l1.8 1.8" />
+                </svg>
+                Wake displays
+              </button>
+              <button id="btn-off-again" class="btn btn-ghost" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+                </svg>
+                Turn displays off again
+              </button>
+            </div>
+
+            <div class="section-label" id="setup-label">Set a timer</div>
+
+            <div class="presets" id="presets">
+              <button class="preset" type="button" data-seconds="900">15 min</button>
+              <button class="preset" type="button" data-seconds="1800">30 min</button>
+              <button class="preset" type="button" data-seconds="2700">45 min</button>
+              <button class="preset" type="button" data-seconds="3600">1 hour</button>
+              <button class="preset" type="button" data-seconds="5400">1.5 hr</button>
+              <button class="preset" type="button" data-seconds="7200">2 hours</button>
+            </div>
+
+            <form class="custom" id="custom-form" novalidate autocomplete="off">
+              <label class="field">
+                <input
+                  id="custom-hours"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  maxlength="2"
+                  placeholder="00"
+                  aria-label="Hours"
+                />
+                <span class="unit">hr</span>
+              </label>
+              <label class="field">
+                <input
+                  id="custom-minutes"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  maxlength="2"
+                  placeholder="00"
+                  aria-label="Minutes"
+                />
+                <span class="unit">min</span>
+              </label>
+              <button class="btn btn-primary" id="btn-start" type="submit" disabled>Start timer</button>
+            </form>
+
+            <div class="off-now-row" id="idle-off-row">
+              <button class="link-btn" id="btn-off-idle" type="button">Turn displays off now</button>
+            </div>
+          </div>
+
+          <div id="panel-active" hidden>
+            <div class="section-label" id="active-label">Timer running</div>
+            <div class="actions">
+              <button class="btn btn-ghost" id="btn-extend" type="button" title="Add 5 minutes">+5 min</button>
+              <button class="btn btn-primary" id="btn-pause" type="button">Pause</button>
+              <button class="btn btn-ghost btn-danger" id="btn-cancel" type="button">Cancel</button>
+            </div>
+            <div class="off-now-row">
+              <button class="link-btn" id="btn-off-now" type="button">Turn displays off now</button>
+            </div>
+          </div>
+        </section>
+
+        <footer class="utilities">
+          <button class="utility" id="btn-wake-utility" type="button">Wake displays</button>
+          <button class="utility" id="btn-show" type="button">Show on PC</button>
+          <button class="utility utility-danger" id="btn-quit" type="button">Quit Lull</button>
+        </footer>
+      </main>
+    </div>
+
+    <section id="quit-view" class="pair-view" hidden>
+      <div class="pair-card">
+        <div class="pair-brand">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+          </svg>
+          <span>Lull</span>
+        </div>
+        <h1>Lull has quit</h1>
+        <p class="pair-copy">
+          Lull is no longer running on your PC, so the PC may sleep normally now. Reopen Lull there, then try again.
+        </p>
+        <button id="btn-retry" class="btn btn-primary btn-wide" type="button">Try again</button>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script src="/remote.js"></script>
+  </body>
+</html>

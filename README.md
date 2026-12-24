@@ -1,0 +1,172 @@
+# Lull
+
+Lull is a tiny Windows tray app that puts your **monitors** to sleep on a timer while keeping the **PC** (and any servers running on it) awake.
+
+Think of it as a screen sleep timer, not a PC sleep timer. It also has a phone remote — on your local Wi-Fi by default, or from anywhere through an optional Render-hosted cloud relay.
+
+## What it does
+
+- **Display timer** — pick 15 min, 30 min, 45 min, 1 hour, 1.5 hr, 2 hours, or type a custom duration (up to 23 hr 59 min).
+- **Keeps the PC awake** — while Lull is open, it holds a Windows execution power request so Windows will not automatically sleep from inactivity. Your local servers keep serving even after the displays go dark.
+- **Keeps displays on during the countdown** — while a timer is running, Lull also holds a display power request so the monitors stay on until the timer actually ends.
+- **Turns monitors off at zero and enters Lull mode** — releases the display request, asks Windows to power down the monitors (`WM_SYSCOMMAND` / `SC_MONITORPOWER`), and keeps the execution request held.
+- **Lull mode closes Firefox** — when the timer ends (or you choose **Turn displays off now**), Lull enters Lull mode: displays off, PC awake. As Lull mode starts, it immediately closes every running `firefox.exe` process (`taskkill /F /T /IM firefox.exe`), then keeps watching (checking every 15 seconds) and closes Firefox again if it is started while Lull mode is active. Firefox can hold display wake requests (for example while playing video), which stops monitors from sleeping. Starting a new timer, waking the displays, or quitting ends the watch.
+- **Pause / Resume / +5 min / Cancel** — while a timer is running or paused.
+- **Turn displays off now** — available in the timer view, in the finished state, in the tray menu, and on the phone remote.
+- **Lives in the system tray** — closing the window (X) hides Lull to the tray; it keeps running and keeping the PC awake. The tray menu shows the countdown and lets you open, pause, resume, cancel, turn displays off, or **Quit Lull (allow sleep)**.
+- **Honest quit** — quitting Lull from the tray menu, the footer's Quit link, or the phone remote releases the power requests, so Windows goes back to its normal sleep settings.
+
+Lull does not take over manual sleep/shutdown or lid-close power actions. It only blocks automatic idle sleep while it is running.
+
+## Phone remote
+
+Click **Phone** in Lull's title bar to show a QR code and an 8-character pairing code.
+
+1. By default your phone must be on the **same Wi-Fi** as the PC. (With the optional [Render cloud relay](#cloud-relay-render--access-from-anywhere) configured, it works from cellular or anywhere else too.)
+2. Scan the QR code with your phone camera — it opens `http://<pc-lan-ip>:43110/?t=…` on LAN, or `https://<your-relay>.onrender.com/?c=…` through the cloud relay — or open the base address and enter the code shown in the Phone panel.
+3. That's it. The phone remembers its pairing. Add it to your home screen if you like.
+
+From the phone you can use all the controls:
+
+- See the live countdown, status, and Lull mode.
+- Start a timer from presets or a custom hours/minutes duration.
+- Pause, resume, +5 min, cancel.
+- **Turn displays off now** / **Turn displays off again**.
+- **Wake displays** — including while Lull mode is active.
+- **Show on PC** — brings the Lull window up on the PC.
+- **Quit Lull** — asks for confirmation, then quits Lull on the PC (Windows may sleep again).
+
+### Wake displays
+
+`native/DisplayOff.exe --wake` sends a legacy monitor-on message and then nudges the mouse pointer 1 pixel right and back with `SendInput`, which makes Windows wake the monitors. The cursor ends up where it started.
+
+- Tapping **Wake displays** on the phone while Lull mode is active wakes the monitors and leaves Lull mode (back to idle: PC still awake, no timer, Firefox guard stopped).
+- The **Wake displays** link in the phone footer works in any state — for example if Windows turned the monitors off on its own while Lull was idle. Outside Lull mode it does not change the timer state.
+
+This wakes **displays**, not the PC from a full system sleep. System wake (a Task Scheduler wake timer or a waitable-timer/device wake source) is not implemented.
+
+### Phone remote security & details
+
+- The LAN remote is a local-network web server inside Lull, listening on port `43110` (it tries `43110`–`43119` if the port is taken; the Phone panel shows the actual address).
+- By default it is **LAN-only**. If the optional Render cloud relay is configured, the desktop app also makes outbound HTTPS connections to that relay (long-poll + state pushes); the PC never accepts inbound internet connections. There is no telemetry.
+- Both LAN and relay APIs require a secret token. LAN uses a persistent 128-bit token from `%APPDATA%\Lull\remote.json`; the cloud relay issues per-phone session tokens after pairing. Pairing needs the 8-character code, is rate-limited after 10 failed attempts per IP within 5 minutes, and the agent key protects the desktop↔relay link.
+- LAN credentials (`token` and `pairCode`) are stored in `%APPDATA%\Lull\remote.json`. Delete that file and restart Lull to rotate the pairing code and invalidate old phones/LAN links.
+- The phone polls state once per second while its screen is on and pauses polling when the browser tab is hidden.
+- If Windows asks whether Lull may use the network (Windows Firewall prompt), allow Private networks. Phones on guest/isolated Wi-Fi may not be able to reach the PC.
+
+## Cloud relay (Render) — access from anywhere
+
+Lull itself cannot run on a Render server: turning off monitors, keeping the PC awake and closing Firefox only work on the Windows desktop. What runs on Render is a small, dependency-free **relay** (`relay/server.js`) that serves the same phone web app over HTTPS and bridges it to the desktop Lull app, which connects outbound.
+
+```
+Phone (anywhere) ──HTTPS──▶ lull-relay on Render ◀──outbound HTTPS long-poll── Lull desktop on the PC
+```
+
+Every command still executes locally on the PC. The relay only sees timer state and command results.
+
+What is in the repo for Render:
+
+- `relay/server.js` — relay server; zero npm dependencies; listens on `$PORT`, requires `AGENT_KEY`.
+- `render.yaml` — Render Blueprint: free `node` web service `lull-relay`, region `oregon`, start `node relay/server.js`, health check `/healthz`, prompts for `AGENT_KEY`.
+- `src/cloud.js` — desktop outbound agent: registers the pairing code, pushes state, long-polls `/agent/commands?wait=20000`, posts results, reconnects with backoff.
+
+### Deploy steps
+
+1. Push the Lull repo (`O:\Ai\lull`) to GitHub.
+2. In Render: **New + → Blueprint**, pick the repo, and apply `render.yaml`. Enter an `AGENT_KEY` value (a long random string you keep) when prompted. Wait for the service to go live; open `https://<service>.onrender.com/healthz` and expect `{"ok":true,...}`.
+3. On the PC, tell the desktop Lull app where the relay is by creating `%APPDATA%\Lull\cloud.json`:
+
+   ```json
+   {
+     "url": "https://<service>.onrender.com",
+     "agentKey": "<the same AGENT_KEY you entered in Render>"
+   }
+   ```
+
+   Or set environment variables `LULL_CLOUD_URL` and `LULL_CLOUD_AGENT_KEY` before starting Lull.
+4. Restart Lull. The **Phone** panel switches to **“Works anywhere via cloud relay”**: its QR code opens the Render HTTPS URL with `?c=<pair code>`, and scanning it on your phone auto-pairs over the internet. The same code still works on the LAN; the panel keeps the local URL as a hint and falls back to the LAN QR if the relay is unreachable.
+5. After entering the code (or scanning the cloud QR) the phone stays paired to the relay and the full remote UI — including **Wake displays** while Lull mode is active — works over cellular.
+
+### Render free-plan notes
+
+- Free web services sleep after 15 minutes without traffic. While the cloud relay is configured and Lull is running, the desktop long-polls the relay every 20 seconds, which keeps the service awake — and uses up Render free instance hours (750/month per workspace). If Lull quits or the PC goes offline, the relay sleeps; the next phone request (or desktop reconnect) wakes it, which can take up to a minute.
+- Render restarts clear relay memory: phone session tokens are lost, so phones may ask for the pairing code again (scanning the desktop Phone QR auto-pairs), and the desktop re-registers automatically. Use a paid always-on instance if you want to avoid cold starts.
+- Keep `AGENT_KEY` secret. Anyone with the Render URL and the 8-character pairing code can control Lull on the PC; delete/rotate `remote.json` to change the code, and change `AGENT_KEY` in both Render and `cloud.json` to revoke the desktop link.
+
+## Run from source
+
+Requirements: Windows 10/11, Node.js 20+ (built with Node 26 / Electron 45).
+
+```powershell
+cd O:\Ai\lull
+npm install
+npm run build:helper   # compiles native/DisplayOff.exe with Windows' built-in C# compiler
+npm start
+```
+
+## Build the portable app
+
+```powershell
+npm run package
+```
+
+This produces:
+
+- `release/Lull-win32-x64/Lull.exe` — portable folder app
+- `release/Lull-1.0.0-win-x64.zip` — the same folder zipped
+
+You can move either the folder or the zip anywhere (for example to a Desktop folder) and run `Lull.exe`. No installer is required.
+
+To rebuild the icons (optional, needs Python + Pillow):
+
+```powershell
+py scripts/make_icons.py
+```
+
+## How it works
+
+| Piece | Role |
+| --- | --- |
+| `src/main.js` | Timer state machine, tray menu, window, power requests via Electron's `powerSaveBlocker`, phone remote wiring. |
+| `src/firefox.js` | Closes all running Firefox processes and watches for new ones while Lull mode is active so Firefox wake locks don't keep monitors on. |
+| `src/remote.js` | LAN HTTP server, pairing/token auth, rate limiting, QR code generation, static files, and the token-protected JSON API. |
+| `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff. |
+| `relay/server.js` | Dependency-free Render relay: serves the phone web app, pairs phones, bridges commands/state to the desktop agent. |
+| `render.yaml` | Render Blueprint for the `lull-relay` web service. |
+| `src/remote/` | Responsive phone web app (`index.html`, `remote.css`, `remote.js`, `manifest.webmanifest`). |
+| `src/preload.js` | Minimal `contextBridge` API exposed as `window.lull`. |
+| `src/renderer/` | Frameless desktop UI (countdown ring, presets, custom duration, controls, status, footer, Phone pairing panel). |
+| `native/DisplayOff.cs` | Tiny C# helper: no args turns every display off; `--wake` wakes displays; `--check` verifies it runs. |
+| `assets/` | Generated moon-and-sparkle app/tray icons (`icon.ico`, `icon.png`, `tray.ico`, `tray.png`). |
+
+Power requests held while Lull runs:
+
+- Always: `prevent-app-suspension` → `PowerRequestExecutionRequired` (blocks automatic system sleep, allows displays to sleep).
+- While a timer is running: additionally `prevent-display-sleep` → `PowerRequestDisplayRequired` (keeps displays on until the timer fires).
+
+When the timer ends, the display request is released and `native/DisplayOff.exe` is spawned to switch the monitors off. The execution request remains held for as long as Lull runs.
+
+### Phone API
+
+The LAN server and the cloud relay expose the same phone API. All endpoints except `POST /api/pair` require the `X-Lull-Token` header. Responses are JSON with `{ ok, state }`.
+
+Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/commands`, `/agent/result`) require the `X-Lull-Agent-Key` header and are used only by the desktop app.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/pair` `{code}` | Exchange the 8-character pairing code for the access token. |
+| `GET /api/state` | Current timer state. |
+| `POST /api/start` `{seconds}` | Start a timer. |
+| `POST /api/pause`, `/api/resume`, `/api/cancel` | Timer controls. |
+| `POST /api/extend` `{seconds}` | Extend the current timer (default 300 seconds). |
+| `POST /api/displays-off` | Enter Lull mode (turn displays off, close Firefox, start Firefox guard). |
+| `POST /api/wake` | Wake displays; exits Lull mode if active. |
+| `POST /api/show` | Bring the desktop window to the front. |
+| `POST /api/quit` | Quit Lull (allows Windows to sleep again). |
+
+## Notes
+
+- The native helper is intentionally dependency-free (compiled with the .NET Framework C# compiler that ships with Windows) and is resolved relative to the app, so the portable folder can live anywhere.
+- Electron's `sandbox`, `contextIsolation: true`, and a strict CSP are enabled in the desktop renderer and remote pages.
+- Timer state lives in the main process, so the timer keeps counting accurately while the window is hidden or the renderer is throttled.
+- Lull makes no outbound network requests and sends no telemetry unless the optional cloud relay is configured; then it only talks to your configured Render URL.

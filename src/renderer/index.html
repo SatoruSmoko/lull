@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en" data-mode="idle">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lull</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="titlebar">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+          </svg>
+          <span class="brand-name">Lull</span>
+        </div>
+        <div class="title-actions">
+          <button
+            id="btn-phone"
+            class="title-pill"
+            type="button"
+            aria-label="Use Lull from your phone"
+            title="Use Lull from your phone"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="4.2" y="1.8" width="7.6" height="12.4" rx="1.8" />
+              <path d="M6.8 11.9h2.4" />
+            </svg>
+            <span>Phone</span>
+          </button>
+          <div class="window-controls">
+            <button id="btn-minimize" class="win-btn" type="button" aria-label="Minimize" title="Minimize">
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M2 6h8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button
+              id="btn-hide"
+              class="win-btn win-btn-close"
+              type="button"
+              aria-label="Hide Lull to the system tray"
+              title="Hide to tray (keeps PC awake)"
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <path
+                  d="M2.4 2.4l7.2 7.2M9.6 2.4l-7.2 7.2"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="content">
+        <div class="status-row" aria-label="Status">
+          <span class="chip chip-awake">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            PC &amp; servers awake
+          </span>
+          <span class="chip chip-display" id="chip-display">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="2" y="2.6" width="12" height="8.4" rx="1.8" />
+              <path d="M5.4 13.4h5.2M8 11v2.4" />
+            </svg>
+            <span id="chip-display-label">Displays on</span>
+          </span>
+        </div>
+
+        <section class="dial" aria-label="Sleep timer">
+          <div class="dial-glow" aria-hidden="true"></div>
+          <svg class="ring" viewBox="0 0 240 240" aria-hidden="true">
+            <defs>
+              <linearGradient id="ringGradient" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" />
+                <stop offset="1" />
+              </linearGradient>
+            </defs>
+            <circle class="ring-track" cx="120" cy="120" r="102" />
+            <circle class="ring-progress" id="ring-progress" cx="120" cy="120" r="102" />
+          </svg>
+          <div class="dial-center">
+            <div class="dial-icon" id="dial-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+              </svg>
+            </div>
+            <div class="dial-time" id="dial-time" role="timer">15:00</div>
+            <div class="dial-state" id="dial-state">No timer set</div>
+            <div class="dial-sub" id="dial-sub">Displays are on</div>
+          </div>
+        </section>
+
+        <p class="caption" id="caption" aria-live="polite"></p>
+
+        <p class="toast" id="toast" role="alert" hidden></p>
+
+        <section class="controls" aria-label="Timer controls">
+          <div class="panel" id="panel-setup">
+            <button class="btn btn-primary btn-off-again" id="btn-off-again" type="button" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" fill="currentColor" />
+              </svg>
+              Turn displays off again
+            </button>
+
+            <div class="section-label" id="setup-label">Set a timer</div>
+
+            <div class="presets" id="presets">
+              <button class="preset" type="button" data-seconds="900">15 min</button>
+              <button class="preset" type="button" data-seconds="1800">30 min</button>
+              <button class="preset" type="button" data-seconds="2700">45 min</button>
+              <button class="preset" type="button" data-seconds="3600">1 hour</button>
+              <button class="preset" type="button" data-seconds="5400">1.5 hr</button>
+              <button class="preset" type="button" data-seconds="7200">2 hours</button>
+            </div>
+
+            <form class="custom" id="custom-form" novalidate autocomplete="off">
+              <label class="field">
+                <input
+                  id="custom-hours"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  maxlength="2"
+                  placeholder="00"
+                  aria-label="Hours"
+                />
+                <span class="unit">hr</span>
+              </label>
+              <label class="field">
+                <input
+                  id="custom-minutes"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  maxlength="2"
+                  placeholder="00"
+                  aria-label="Minutes"
+                />
+                <span class="unit">min</span>
+              </label>
+              <button class="btn btn-primary" id="btn-start" type="submit" disabled>Start timer</button>
+            </form>
+          </div>
+
+          <div class="panel" id="panel-active" hidden>
+            <div class="section-label" id="active-label">Timer running</div>
+            <div class="active-actions">
+              <button class="btn btn-ghost" id="btn-extend" type="button" title="Add 5 minutes">+5 min</button>
+              <button class="btn btn-primary" id="btn-pause" type="button">Pause</button>
+              <button class="btn btn-ghost btn-danger" id="btn-cancel" type="button">Cancel</button>
+            </div>
+            <div class="off-now-row">
+              <button class="link-btn" id="btn-off-now" type="button">Turn displays off now</button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <div class="footer-copy">
+          <svg class="footer-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3l7 3v5.2c0 4.4-2.9 7.7-7 9.8-4.1-2.1-7-5.4-7-9.8V6l7-3Z" />
+            <path d="M9 12.2l2.1 2.1 4.1-4.3" />
+          </svg>
+          <div class="footer-text">
+            <strong>Your PC &amp; servers stay awake</strong>
+            <span>Closing this window leaves Lull in the tray.</span>
+          </div>
+        </div>
+        <button class="link-btn footer-quit" id="btn-quit" type="button" title="Quit Lull and let Windows sleep normally">
+          Quit
+        </button>
+      </footer>
+
+      <div class="remote-overlay" id="remote-overlay" hidden>
+        <section
+          class="remote-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="remote-title"
+          aria-describedby="remote-note"
+        >
+          <div class="remote-head">
+            <div>
+              <h2 id="remote-title">Use Lull from your phone</h2>
+              <p id="remote-subtitle">Same Wi-Fi as this PC</p>
+            </div>
+            <button class="remote-close" id="remote-close" type="button" aria-label="Close phone access" title="Close">
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <path
+                  d="M2.4 2.4l7.2 7.2M9.6 2.4l-7.2 7.2"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+
+          <div class="remote-qr-wrap" id="remote-qr-wrap">
+            <img id="remote-qr" alt="QR code to open Lull on your phone" hidden />
+            <span class="remote-qr-placeholder" id="remote-qr-placeholder">Generating…</span>
+          </div>
+
+          <div class="remote-code-row">
+            <span>Or enter code</span>
+            <strong id="remote-code">—</strong>
+          </div>
+
+          <div class="remote-url-row">
+            <code id="remote-url">—</code>
+            <button class="btn btn-ghost btn-small" id="btn-copy-link" type="button" disabled>Copy link</button>
+          </div>
+
+          <p class="remote-warning" id="remote-warning" hidden></p>
+
+          <p class="remote-note" id="remote-note">
+            Scan the QR code with your phone camera. Keep the QR/link private: it controls Lull while Lull is
+            running.
+          </p>
+        </section>
+      </div>
+    </div>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>

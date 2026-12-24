@@ -1,0 +1,659 @@
+'use strict';
+
+/**
+ * Lull cloud relay (Render web service).
+ *
+ * This process has no Windows powers of its own. It serves the phone web
+ * remote over HTTPS and bridges it to the desktop Lull app on the PC, which
+ * connects OUTBOUND via /agent/* endpoints. The desktop executes every
+ * command locally (timers, display off/wake, Firefox guard, power requests).
+ */
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+
+const REMOTE_DIR = path.join(__dirname, '..', 'src', 'remote');
+const ASSETS_DIR = path.join(__dirname, '..', 'assets');
+
+const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PAIR_CODE_LENGTH = 8;
+const PAIR_MAX_FAILURES = 10;
+const PAIR_WINDOW_MS = 5 * 60 * 1000;
+const MAX_BODY_BYTES = 4096;
+const MAX_POLL_WAIT_MS = 25000;
+const DEFAULT_AGENT_ONLINE_MS = 45000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
+
+const PAGE_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+  "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+const STATIC_ROUTES = {
+  '/': { file: 'index.html', type: 'text/html; charset=utf-8', page: true },
+  '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8', page: true },
+  '/remote.css': { file: 'remote.css', type: 'text/css; charset=utf-8' },
+  '/remote.js': { file: 'remote.js', type: 'text/javascript; charset=utf-8' },
+  '/manifest.webmanifest': {
+    file: 'manifest.webmanifest',
+    type: 'application/manifest+json; charset=utf-8',
+  },
+  '/icon.png': { absolute: path.join(ASSETS_DIR, 'icon.png'), type: 'image/png' },
+  '/favicon.ico': { absolute: path.join(ASSETS_DIR, 'icon.ico'), type: 'image/x-icon' },
+};
+
+const ACTIONS = {
+  '/api/start': 'start',
+  '/api/extend': 'extend',
+  '/api/pause': 'pause',
+  '/api/resume': 'resume',
+  '/api/cancel': 'cancel',
+  '/api/displays-off': 'displaysOff',
+  '/api/wake': 'wake',
+  '/api/show': 'show',
+  '/api/quit': 'quit',
+};
+
+function normalizePairCode(value) {
+  return String(value == null ? '' : value)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a == null ? '' : a));
+  const right = Buffer.from(String(b == null ? '' : b));
+  if (left.length !== right.length) {
+    crypto.timingSafeEqual(left, left);
+    return false;
+  }
+  return crypto.timingSafeEqual(left, right);
+}
+
+function sendJson(res, status, payload) {
+  if (res.writableEnded) return;
+  const body = Buffer.from(JSON.stringify(payload));
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
+
+function sendText(res, status, text) {
+  if (res.writableEnded) return;
+  const body = Buffer.from(text);
+  res.writeHead(status, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    let done = false;
+
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      resolve(result);
+    };
+
+    req.on('data', (chunk) => {
+      if (tooLarge) return;
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (tooLarge) {
+        finish({ ok: false, status: 413, error: 'Request body is too large.' });
+        return;
+      }
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        finish({ ok: true, value: {} });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          finish({ ok: false, status: 400, error: 'Request body must be a JSON object.' });
+          return;
+        }
+        finish({ ok: true, value: parsed });
+      } catch {
+        finish({ ok: false, status: 400, error: 'Request body is not valid JSON.' });
+      }
+    });
+
+    req.on('error', () => finish({ ok: false, status: 400, error: 'Request failed.' }));
+  });
+}
+
+function sanitizeState(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const modes = new Set(['idle', 'running', 'paused', 'off']);
+  const mode = modes.has(raw.mode) ? raw.mode : 'idle';
+  const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const endAt = raw.endAt === null || raw.endAt === undefined ? null : Number(raw.endAt);
+  return {
+    mode,
+    totalMs: Math.max(0, num(raw.totalMs)),
+    remainingMs: Math.max(0, num(raw.remainingMs)),
+    endAt: Number.isFinite(endAt) ? endAt : null,
+    error: typeof raw.error === 'string' ? raw.error.slice(0, 500) : null,
+  };
+}
+
+function createRelayServer({
+  agentKey,
+  log = console,
+  commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  agentOnlineMs = DEFAULT_AGENT_ONLINE_MS,
+} = {}) {
+  if (typeof agentKey !== 'string' || agentKey.length === 0) {
+    throw new Error('createRelayServer requires an agentKey');
+  }
+
+  const startedAt = Date.now();
+  const agent = {
+    pairCode: null,
+    latestState: null,
+    lastSeenAt: 0,
+  };
+  const phoneTokens = new Set();
+  const pairAttempts = new Map();
+  const pending = new Map();
+  const waiters = [];
+  const commandQueue = [];
+
+  function markAgentSeen() {
+    agent.lastSeenAt = Date.now();
+  }
+
+  function isAgentOnline(now = Date.now()) {
+    return agent.lastSeenAt > 0 && now - agent.lastSeenAt <= agentOnlineMs;
+  }
+
+  function isPhoneAuthorized(req) {
+    const token = req.headers['x-lull-token'];
+    return typeof token === 'string' && phoneTokens.has(token);
+  }
+
+  function prunePairAttempts(now) {
+    if (pairAttempts.size <= 512) return;
+    for (const [key, value] of pairAttempts) {
+      if (value.resetAt <= now) pairAttempts.delete(key);
+    }
+  }
+
+  function pairAllowed(ip, now = Date.now()) {
+    const entry = pairAttempts.get(ip);
+    if (!entry || entry.resetAt <= now) return true;
+    return entry.failures < PAIR_MAX_FAILURES;
+  }
+
+  function recordPairFailure(ip, now = Date.now()) {
+    let entry = pairAttempts.get(ip);
+    if (!entry || entry.resetAt <= now) {
+      entry = { failures: 0, resetAt: now + PAIR_WINDOW_MS };
+    }
+    entry.failures += 1;
+    pairAttempts.set(ip, entry);
+    prunePairAttempts(now);
+  }
+
+  function issuePhoneToken() {
+    if (phoneTokens.size >= 100) {
+      const oldest = phoneTokens.values().next().value;
+      if (oldest) phoneTokens.delete(oldest);
+    }
+    const token = crypto.randomBytes(24).toString('hex');
+    phoneTokens.add(token);
+    return token;
+  }
+
+  function enqueueCommand(action, payload) {
+    const id = crypto.randomUUID();
+    const command = { id, action, payload };
+
+    return new Promise((resolve) => {
+      const timeout = setTimeout(() => {
+        pending.delete(id);
+        const index = commandQueue.indexOf(command);
+        if (index >= 0) commandQueue.splice(index, 1);
+        resolve({ ok: false, status: 504, error: 'Lull on your PC did not respond in time. Try again.' });
+      }, commandTimeoutMs);
+      if (timeout.unref) timeout.unref();
+
+      pending.set(id, {
+        resolve(result) {
+          clearTimeout(timeout);
+          pending.delete(id);
+          resolve(result);
+        },
+      });
+
+      if (waiters.length > 0) {
+        const waiter = waiters.shift();
+        waiter.send([command]);
+      } else {
+        commandQueue.push(command);
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Agent endpoints (desktop Lull)
+  // -------------------------------------------------------------------------
+
+  function agentAuthorized(req) {
+    return safeEqual(req.headers['x-lull-agent-key'], agentKey);
+  }
+
+  async function handleAgent(req, res, url) {
+    if (!agentAuthorized(req)) {
+      sendJson(res, 401, { ok: false, error: 'Invalid agent key.' });
+      return;
+    }
+    markAgentSeen();
+
+    if (url.pathname === '/agent/register') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body.ok) {
+        sendJson(res, body.status, { ok: false, error: body.error });
+        return;
+      }
+      const pairCode = normalizePairCode(body.value.pairCode);
+      if (pairCode.length !== PAIR_CODE_LENGTH) {
+        sendJson(res, 400, { ok: false, error: 'pairCode must be 8 characters.' });
+        return;
+      }
+      if (agent.pairCode && agent.pairCode !== pairCode) {
+        // Rotating the code invalidates phones paired with the old code.
+        phoneTokens.clear();
+      }
+      agent.pairCode = pairCode;
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/agent/state') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body.ok) {
+        sendJson(res, body.status, { ok: false, error: body.error });
+        return;
+      }
+      const nextState = sanitizeState(body.value.state);
+      if (!nextState) {
+        sendJson(res, 400, { ok: false, error: 'state is required.' });
+        return;
+      }
+      agent.latestState = nextState;
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/agent/commands') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      const requestedWait = Number(url.searchParams.get('wait'));
+      const waitMs = Number.isFinite(requestedWait)
+        ? Math.max(0, Math.min(MAX_POLL_WAIT_MS, Math.round(requestedWait)))
+        : 20000;
+
+      if (commandQueue.length > 0) {
+        const commands = commandQueue.splice(0, commandQueue.length);
+        sendJson(res, 200, { ok: true, commands });
+        return;
+      }
+      if (waitMs === 0) {
+        sendJson(res, 200, { ok: true, commands: [] });
+        return;
+      }
+
+      let finished = false;
+      const waiter = {
+        res,
+        timer: null,
+        send(commands) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(waiter.timer);
+          markAgentSeen();
+          sendJson(res, 200, { ok: true, commands });
+        },
+      };
+
+      waiter.timer = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        const index = waiters.indexOf(waiter);
+        if (index >= 0) waiters.splice(index, 1);
+        markAgentSeen();
+        sendJson(res, 200, { ok: true, commands: [] });
+      }, waitMs);
+      if (waiter.timer.unref) waiter.timer.unref();
+
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(waiter.timer);
+        const index = waiters.indexOf(waiter);
+        if (index >= 0) waiters.splice(index, 1);
+      };
+      res.once('close', cleanup);
+
+      waiters.push(waiter);
+      return;
+    }
+
+    if (url.pathname === '/agent/result') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body.ok) {
+        sendJson(res, body.status, { ok: false, error: body.error });
+        return;
+      }
+      const id = typeof body.value.id === 'string' ? body.value.id : '';
+      if (!id) {
+        sendJson(res, 400, { ok: false, error: 'id is required.' });
+        return;
+      }
+      const nextState = sanitizeState(body.value.state);
+      if (nextState) agent.latestState = nextState;
+
+      const entry = pending.get(id);
+      if (entry) {
+        entry.resolve({
+          ok: body.value.ok === true,
+          state: nextState,
+          error: typeof body.value.error === 'string' ? body.value.error : undefined,
+          quitting: body.value.quitting === true,
+        });
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Unknown agent endpoint.' });
+  }
+
+  // -------------------------------------------------------------------------
+  // Phone API (same contract as the LAN remote)
+  // -------------------------------------------------------------------------
+
+  async function handlePhoneApi(req, res, pathname) {
+    const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
+
+    if (pathname === '/api/pair') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      if (!pairAllowed(ip)) {
+        sendJson(res, 429, { ok: false, error: 'Too many attempts. Try again in a few minutes.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body.ok) {
+        sendJson(res, body.status, { ok: false, error: body.error });
+        return;
+      }
+      if (!agent.pairCode) {
+        sendJson(res, 503, {
+          ok: false,
+          error: "Lull on the PC hasn't connected to the relay yet. Make sure Lull is running with cloud access.",
+        });
+        return;
+      }
+      const submitted = normalizePairCode(body.value.code);
+      if (submitted.length === PAIR_CODE_LENGTH && safeEqual(submitted, agent.pairCode)) {
+        pairAttempts.delete(ip);
+        sendJson(res, 200, { ok: true, token: issuePhoneToken() });
+        return;
+      }
+      recordPairFailure(ip);
+      sendJson(res, 401, { ok: false, error: 'Incorrect code.' });
+      return;
+    }
+
+    if (!isPhoneAuthorized(req)) {
+      sendJson(res, 401, { ok: false, error: 'Not paired. Enter the code shown in Lull on your PC.' });
+      return;
+    }
+
+    if (pathname === '/api/state') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      if (!isAgentOnline()) {
+        sendJson(res, 503, { ok: false, error: 'Lull on your PC is offline.' });
+        return;
+      }
+      if (!agent.latestState) {
+        sendJson(res, 503, { ok: false, error: 'Lull on your PC is still connecting.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, state: agent.latestState });
+      return;
+    }
+
+    const action = ACTIONS[pathname];
+    if (!action) {
+      sendJson(res, 404, { ok: false, error: 'Unknown API endpoint.' });
+      return;
+    }
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    if (!body.ok) {
+      sendJson(res, body.status, { ok: false, error: body.error });
+      return;
+    }
+
+    let payload = {};
+    if (pathname === '/api/start') {
+      const seconds = Number(body.value.seconds);
+      if (!Number.isFinite(seconds) || seconds <= 0) {
+        sendJson(res, 400, { ok: false, error: 'Choose a duration greater than zero.' });
+        return;
+      }
+      payload = { seconds };
+    } else if (pathname === '/api/extend') {
+      const seconds = body.value.seconds === undefined ? 300 : Number(body.value.seconds);
+      if (!Number.isFinite(seconds) || seconds <= 0) {
+        sendJson(res, 400, { ok: false, error: 'Choose a positive number of seconds.' });
+        return;
+      }
+      payload = { seconds };
+    }
+
+    if (!isAgentOnline()) {
+      sendJson(res, 503, {
+        ok: false,
+        error: 'Lull on your PC is offline. Make sure Lull is running and connected to the relay.',
+      });
+      return;
+    }
+
+    const result = await enqueueCommand(action, payload);
+    if (!result.ok) {
+      sendJson(res, result.status || 500, { ok: false, error: result.error || 'The command failed on the PC.' });
+      return;
+    }
+
+    const response = { ok: true, state: agent.latestState || result.state || null };
+    if (result.quitting) response.quitting = true;
+    sendJson(res, 200, response);
+  }
+
+  // -------------------------------------------------------------------------
+  // Static remote web app + health check
+  // -------------------------------------------------------------------------
+
+  async function serveStatic(req, res, route) {
+    const filePath = route.absolute || path.join(REMOTE_DIR, route.file);
+    let body;
+    try {
+      body = await fs.promises.readFile(filePath);
+    } catch (error) {
+      log.error('[lull-relay] Missing web asset:', filePath, error.message);
+      sendText(res, 404, 'Not found');
+      return;
+    }
+
+    const headers = {
+      'Content-Type': route.type,
+      'Content-Length': body.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+    };
+    if (route.page) headers['Content-Security-Policy'] = PAGE_CSP;
+
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? undefined : body);
+  }
+
+  async function handle(req, res) {
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      sendText(res, 400, 'Bad request');
+      return;
+    }
+
+    if (url.pathname.startsWith('/agent/')) {
+      await handleAgent(req, res, url);
+      return;
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      await handlePhoneApi(req, res, url.pathname);
+      return;
+    }
+
+    if (url.pathname === '/healthz') {
+      sendJson(res, 200, {
+        ok: true,
+        service: 'lull-relay',
+        agentConnected: isAgentOnline(),
+        hasPairingCode: Boolean(agent.pairCode),
+        hasState: Boolean(agent.latestState),
+        uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+      });
+      return;
+    }
+
+    const route = STATIC_ROUTES[url.pathname];
+    if (!route) {
+      sendText(res, 404, 'Not found');
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD');
+      sendText(res, 405, 'Method not allowed');
+      return;
+    }
+    await serveStatic(req, res, route);
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((error) => {
+      log.error('[lull-relay] Request failed:', error);
+      if (!res.headersSent) {
+        sendJson(res, 500, { ok: false, error: 'Internal server error.' });
+      } else {
+        try {
+          res.end();
+        } catch {
+          // Connection already gone.
+        }
+      }
+    });
+  });
+
+  async function stop() {
+    await new Promise((resolve) => {
+      try {
+        server.close(() => resolve());
+      } catch {
+        resolve();
+      }
+      if (typeof server.closeAllConnections === 'function') {
+        try {
+          server.closeAllConnections();
+        } catch {
+          // Ignore.
+        }
+      }
+    });
+  }
+
+  function getInfo() {
+    return {
+      agentConnected: isAgentOnline(),
+      hasPairingCode: Boolean(agent.pairCode),
+      hasState: Boolean(agent.latestState),
+    };
+  }
+
+  return { server, stop, getInfo, agent, phoneTokens };
+}
+
+if (require.main === module) {
+  const port = Number(process.env.PORT) || 10000;
+  const agentKey = process.env.AGENT_KEY || '';
+  if (!agentKey) {
+    console.error('[lull-relay] AGENT_KEY environment variable is required.');
+    process.exit(1);
+  }
+
+  const relay = createRelayServer({ agentKey });
+  relay.server.listen(port, '0.0.0.0', () => {
+    console.log(`[lull-relay] Listening on port ${port}`);
+  });
+
+  const shutdown = () => {
+    relay.stop().then(() => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+module.exports = { createRelayServer };

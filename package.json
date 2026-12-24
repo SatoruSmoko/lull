@@ -1,0 +1,23 @@
+{
+  "name": "lull",
+  "productName": "Lull",
+  "version": "1.0.0",
+  "description": "A screen sleep timer that keeps your PC and its servers awake.",
+  "main": "src/main.js",
+  "author": "Lull",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "build:helper": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-helper.ps1",
+    "build:icons": "py scripts/make_icons.py",
+    "package": "node scripts/package.js"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.8.2"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "Lull Remote",
+  "short_name": "Lull",
+  "description": "Control Lull, your screen sleep timer, from your phone.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0d14",
+  "theme_color": "#0a0d14",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
