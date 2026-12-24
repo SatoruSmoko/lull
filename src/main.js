@@ -18,6 +18,7 @@ const QRCode = require('qrcode');
 const { createRemoteControl } = require('./remote');
 const { createCloudAgent } = require('./cloud');
 const processManager = require('./processes');
+const { createInputController } = require('./input');
 
 const APP_NAME = 'Lull';
 const MAX_SECONDS = 24 * 60 * 60;
@@ -39,6 +40,7 @@ let tickHandle = null;
 let lastBroadcastSecond = null;
 let displayOffToken = 0;
 let wakeInFlight = false;
+const inputController = createInputController({ log: console });
 
 /**
  * Timer state owned by the main process so it keeps running while the
@@ -514,6 +516,7 @@ function setupRemoteServer() {
       listProcesses: () => processManager.listProcesses(),
       processDetail: (pid) => processManager.getProcessDetail(pid),
       endProcess: (pid) => processManager.endProcess(pid),
+      mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },
   });
@@ -576,6 +579,7 @@ function setupCloudAgent() {
       listProcesses: async () => ({ data: await processManager.listProcesses() }),
       processDetail: async (payload) => ({ data: await processManager.getProcessDetail(payload.pid) }),
       endProcess: async (payload) => ({ data: await processManager.endProcess(payload.pid) }),
+      mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },
   });
@@ -743,6 +747,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on('before-quit', () => {
   isQuitting = true;
   stopTicking();
+  inputController.stop();
   if (remoteControl) remoteControl.stop();
   if (cloudAgent) cloudAgent.stop();
 });

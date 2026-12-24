@@ -6,7 +6,8 @@
  * This process has no Windows powers of its own. It serves the phone web
  * remote over HTTPS and bridges it to the desktop Lull app on the PC, which
  * connects OUTBOUND via /agent/* endpoints. The desktop executes every
- * command locally (timers, display off/wake, power requests).
+ * command locally (timers, display off/wake, power requests, processes,
+ * mouse/keyboard input).
  */
 
 const crypto = require('node:crypto');
@@ -55,6 +56,7 @@ const ACTIONS = {
   '/api/show': 'show',
   '/api/processes/detail': 'processDetail',
   '/api/processes/end': 'endProcess',
+  '/api/mouse': 'mouseInput',
   '/api/quit': 'quit',
 };
 
@@ -535,6 +537,8 @@ function createRelayServer({
       }
       payload = { pid };
       isProcessAction = true;
+    } else if (pathname === '/api/mouse') {
+      payload = body.value;
     }
 
     if (!isAgentOnline()) {

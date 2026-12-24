@@ -14,6 +14,7 @@ Think of it as a screen sleep timer, not a PC sleep timer. It also has a phone r
 - **Pause / Resume / +5 min / Cancel** — while a timer is running or paused.
 - **Turn displays off now** — available in the timer view, in the finished state, in the tray menu, and on the phone remote.
 - **Processes tab** — switch from **Timer** to **Processes** in the title bar to see every running process with CPU, memory, threads, handles, session, start time and path. Search by name/PID/path, sort by memory/CPU/name, open a process for detailed info (parent, user, command line, description/company/version, working/private/virtual memory, priorities, window title and more) and **End process** after confirming. Core Windows processes and Lull itself are protected.
+- **Phone mouse & keyboard** — the phone remote has a **Mouse** tab with a touchpad, click, scroll and drag buttons, plus a text box and quick keys to type on the PC.
 - **Lives in the system tray** — closing the window (X) hides Lull to the tray; it keeps running and keeping the PC awake. The tray menu shows the countdown and lets you open, pause, resume, cancel, turn displays off, or **Quit Lull (allow sleep)**.
 - **Honest quit** — quitting Lull from the tray menu, the footer's Quit link, or the phone remote releases the power requests, so Windows goes back to its normal sleep settings.
 
@@ -36,6 +37,7 @@ From the phone you can use all the controls:
 - **Wake displays** — including while Lull mode is active.
 - **Show on PC** — brings the Lull window up on the PC.
 - **Processes tab** — the same process list, search, sort, detailed info and **End process** controls as the desktop app (including over the Render relay). Protected Windows processes and Lull itself cannot be ended from here.
+- **Mouse tab** — use the phone as a touchpad and keyboard: drag one finger to move the pointer, tap to left-click, drag two fingers to scroll, two-finger tap to right-click. The buttons below the pad cover Left, Right, Middle, Double, Scroll up/down and **Drag** (toggles holding the left button for drag-and-drop). Type in the text box and tap **Send** to type on the PC, or use the quick keys (Enter, Backspace, Tab, Esc, arrows). Works on LAN; over the Render relay, clicks and typing work, while pointer movement is choppier because each command travels through the internet.
 - **Quit Lull** — asks for confirmation, then quits Lull on the PC (Windows may sleep again).
 
 ### Wake displays
@@ -46,6 +48,16 @@ From the phone you can use all the controls:
 - The **Wake displays** link in the phone footer works in any state — for example if Windows turned the monitors off on its own while Lull was idle. Outside Lull mode it does not change the timer state.
 
 This wakes **displays**, not the PC from a full system sleep. System wake (a Task Scheduler wake timer or a waitable-timer/device wake source) is not implemented.
+
+### Mouse & keyboard control
+
+The **Mouse** tab sends small input commands to the PC. Lull starts `native/InputHelper.exe` hidden the first time input is used and keeps it running while Lull is open; the helper injects mouse movement, buttons, scrolling, Unicode text and named keys with Windows `SendInput`. No driver or extra permissions are needed.
+
+- One-finger dragging moves the cursor relative to finger movement; a short tap without moving left-clicks.
+- Two-finger dragging scrolls vertically; a two-finger tap right-clicks.
+- **Drag** holds the left mouse button down until you tap the pad again, toggle **Drag** off, leave the Mouse tab, or hide/close the page. As a safety net, a held button is also released after 30 seconds without input and when Lull quits.
+- Text is typed into whichever app has keyboard focus on the PC, and quick keys go to that same app.
+- LAN input is sent immediately, with queued movement coalesced so fast swipes stay smooth. Through the cloud relay, long-poll round trips add latency; the phone sends one input at a time and merges waiting moves, so taps and text work reliably but drags feel choppy. Only one phone should use the Mouse tab at a time.
 
 ### Phone remote security & details
 
@@ -102,7 +114,7 @@ Requirements: Windows 10/11, Node.js 20+ (built with Node 26 / Electron 45).
 ```powershell
 cd O:\Ai\lull
 npm install
-npm run build:helper   # compiles native/DisplayOff.exe with Windows' built-in C# compiler
+npm run build:helper   # compiles native/DisplayOff.exe, ProcessHelper.exe and InputHelper.exe with Windows' built-in C# compiler
 npm start
 ```
 
@@ -132,6 +144,7 @@ py scripts/make_icons.py
 | `src/main.js` | Timer state machine, tray menu, window, power requests via Electron's `powerSaveBlocker`, phone remote wiring. |
 | `src/remote.js` | LAN HTTP server, pairing/token auth, rate limiting, QR code generation, static files, and the token-protected JSON API. |
 | `src/processes.js` | Wrapper around `ProcessHelper.exe`: cached process snapshots, details, PID validation, ending processes with protected-process rules. |
+| `src/input.js` | Validates phone mouse/keyboard requests and manages the persistent `InputHelper.exe` process, including idle/quit release of held buttons. |
 | `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff. |
 | `relay/server.js` | Dependency-free Render relay: serves the phone web app, pairs phones, bridges commands/state to the desktop agent. |
 | `render.yaml` | Render Blueprint for the `lull-relay` web service. |
@@ -140,6 +153,7 @@ py scripts/make_icons.py
 | `src/renderer/` | Frameless desktop UI (countdown ring, presets, custom duration, controls, status, footer, Phone pairing panel). |
 | `native/DisplayOff.cs` | Tiny C# helper: no args turns every display off; `--wake` wakes displays; `--check` verifies it runs. |
 | `native/ProcessHelper.cs` | C# process helper (`list`, `detail`, `kill`): samples CPU over ~300 ms, reads .NET process metrics + WMI (command line, parent, owner), checks protected processes, and ends a process by PID. |
+| `native/InputHelper.cs` | C# input helper: reads mouse/keyboard commands from stdin and injects relative mouse moves, buttons, wheel, Unicode text and key combos with `SendInput`. |
 | `assets/` | Generated moon-and-sparkle app/tray icons (`icon.ico`, `icon.png`, `tray.ico`, `tray.png`). |
 
 Power requests held while Lull runs:
@@ -168,12 +182,16 @@ Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/co
 | `GET /api/processes` | Process snapshot: per-process CPU %, CPU time, memory, threads, handles, session, start time, path and protected/Lull flags. |
 | `POST /api/processes/detail` `{pid}` | Full detail for one process (WMI command line, owner/user, parent, version info, virtual/peak/paged memory, priority, window title, etc.). |
 | `POST /api/processes/end` `{pid}` | End a process (403 for protected Windows processes and Lull itself). |
+| `POST /api/mouse` `{op, ...}` | Inject phone mouse/keyboard input on the PC. `op` is `move` (`dx`, `dy`), `click` (`button`, optional `count` 1–3), `down` / `up` (`button`), `wheel` / `hwheel` (`delta`, 120 per notch), `text` (`text`, up to 500 characters) or `key` (`key`, e.g. `enter`, `backspace`, `ctrl+a`). |
 | `POST /api/quit` | Quit Lull (allows Windows to sleep again). |
+
+The mouse endpoint accepts relative pointer moves and injects them directly into Windows, so treat a paired phone like physical access to the PC's mouse and keyboard.
 
 ## Notes
 
-- The native helper is intentionally dependency-free (compiled with the .NET Framework C# compiler that ships with Windows) and is resolved relative to the app, so the portable folder can live anywhere.
+- The native helpers are intentionally dependency-free (compiled with the .NET Framework C# compiler that ships with Windows) and are resolved relative to the app, so the portable folder can live anywhere.
 - Electron's `sandbox`, `contextIsolation: true`, and a strict CSP are enabled in the desktop renderer and remote pages.
 - Timer state lives in the main process, so the timer keeps counting accurately while the window is hidden or the renderer is throttled.
 - Process details come from `native/ProcessHelper.exe` (compiled by `npm run build:helper`). CPU % is sampled over ~300 ms and normalised across logical processors like Task Manager. Ending processes owned by another user or an elevated process may fail with “Access is denied” unless Lull runs as administrator.
+- Phone mouse/keyboard input comes from `native/InputHelper.exe`. Relative movements go through the normal Windows pointer-speed/acceleration setting, and text/keys are delivered to the foreground app on the PC. On Windows, input injection from a normal-privilege app may not reach apps running elevated as administrator.
 - Lull makes no outbound network requests and sends no telemetry unless the optional cloud relay is configured; then it only talks to your configured Render URL.

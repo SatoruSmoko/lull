@@ -295,8 +295,15 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
       await fn();
       sendJson(res, 200, { ok: true, state: getState() });
     } catch (error) {
-      log.error('[lull] Remote command failed:', error);
-      sendJson(res, 500, { ok: false, error: 'The command failed on the PC.' });
+      const status = error && Number.isInteger(error.statusCode) ? error.statusCode : 500;
+      if (status >= 500) log.error('[lull] Remote command failed:', error);
+      sendJson(res, status, {
+        ok: false,
+        error:
+          status < 500 && error && error.message
+            ? error.message
+            : 'The command failed on the PC.',
+      });
     }
   }
 
@@ -396,6 +403,24 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
           error: error.message || 'The process command failed.',
         });
       }
+      return;
+    }
+
+    if (pathname === '/api/mouse') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      if (typeof actions.mouseInput !== 'function') {
+        sendJson(res, 500, { ok: false, error: 'Mouse control is not available.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body.ok) {
+        sendJson(res, body.status, { ok: false, error: body.error });
+        return;
+      }
+      await runAction(() => actions.mouseInput(body.value), res);
       return;
     }
 

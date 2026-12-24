@@ -876,7 +876,8 @@ html[data-mode="paused"] .dial-sub {
   color: #f4f7fc;
 }
 
-.app-view.is-processes {
+.app-view.is-processes,
+.app-view.is-mouse {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
@@ -1214,6 +1215,251 @@ html[data-mode="paused"] .dial-sub {
   font-size: 12.5px;
   line-height: 1.45;
   text-align: center;
+}
+
+/* Phone mouse + keyboard ---------------------------------------------------- */
+
+.mouse-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 0 4px;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mouse-view::-webkit-scrollbar {
+  display: none;
+}
+
+.mouse-pad {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 190px;
+  overflow: hidden;
+  padding: 18px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 20px;
+  background:
+    radial-gradient(circle at 50% 36%, rgba(255, 184, 107, 0.09), transparent 64%),
+    rgba(255, 255, 255, 0.032);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  color: var(--text-soft);
+  text-align: center;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.mouse-pad > * {
+  pointer-events: none;
+}
+
+.mouse-pad.is-active {
+  border-color: rgba(255, 184, 107, 0.4);
+  background:
+    radial-gradient(circle at 50% 36%, rgba(255, 184, 107, 0.13), transparent 64%),
+    rgba(255, 184, 107, 0.045);
+}
+
+.mouse-pad.is-dragging {
+  border-color: rgba(127, 227, 176, 0.45);
+  box-shadow: inset 0 0 0 1px rgba(127, 227, 176, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+.mouse-pad-icon {
+  display: flex;
+  margin-bottom: 2px;
+  color: #8793aa;
+  transition: color 0.16s ease, transform 0.16s ease;
+}
+
+.mouse-pad.is-active .mouse-pad-icon {
+  color: #ffd19c;
+  transform: translateY(-2px);
+}
+
+.mouse-pad.is-dragging .mouse-pad-icon {
+  color: #9ff0ca;
+}
+
+.mouse-pad-icon svg {
+  width: 34px;
+  height: 34px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.mouse-pad-label {
+  color: #edf1f8;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+}
+
+.mouse-pad-hint {
+  max-width: 270px;
+  color: #7f8ba2;
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.mouse-pad-drag {
+  margin-top: 4px;
+  padding: 5px 10px;
+  border: 1px solid rgba(127, 227, 176, 0.28);
+  border-radius: 999px;
+  background: rgba(127, 227, 176, 0.1);
+  color: #c9f4df;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.mouse-clicks {
+  display: grid;
+  flex-shrink: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mouse-key {
+  height: 46px;
+  padding: 0 2px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.045);
+  color: #e4e9f3;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.mouse-key:active {
+  background: rgba(255, 255, 255, 0.1);
+  transform: scale(0.97);
+}
+
+.mouse-key-scroll {
+  color: #b8c5da;
+}
+
+.mouse-key-toggle {
+  grid-column: span 2;
+}
+
+.mouse-key-toggle[aria-pressed="true"] {
+  border-color: rgba(127, 227, 176, 0.52);
+  background: rgba(127, 227, 176, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: #d3f7e6;
+}
+
+.mouse-typing {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mouse-type-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mouse-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  outline: 0;
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 450;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.mouse-text-input:focus {
+  border-color: rgba(255, 184, 107, 0.62);
+  box-shadow: 0 0 0 3px rgba(255, 184, 107, 0.12);
+}
+
+.mouse-text-input::placeholder {
+  color: #69758c;
+}
+
+.mouse-send-btn {
+  flex-shrink: 0;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 18px;
+}
+
+.mouse-quick-keys {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.quick-key {
+  height: 38px;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.035);
+  color: #c8d2e3;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.quick-key:active {
+  border-color: rgba(255, 184, 107, 0.4);
+  background: rgba(255, 184, 107, 0.12);
+  color: #ffe3c4;
+  transform: scale(0.97);
+}
+
+@media (max-height: 700px) {
+  .mouse-pad {
+    min-height: 150px;
+    padding: 12px 14px;
+  }
+
+  .mouse-pad-icon {
+    display: none;
+  }
+
+  .quick-key {
+    height: 34px;
+  }
 }
 
 /* Process detail sheet ------------------------------------------------------ */

@@ -7,9 +7,10 @@ const pkg = require(path.join(root, 'package.json'));
 const releaseDir = path.join(root, 'release');
 
 async function main() {
-  const helper = path.join(root, 'native', 'DisplayOff.exe');
-  if (!fs.existsSync(helper)) {
-    throw new Error('native/DisplayOff.exe is missing. Run "npm run build:helper" first.');
+  for (const helper of ['DisplayOff.exe', 'ProcessHelper.exe', 'InputHelper.exe']) {
+    if (!fs.existsSync(path.join(root, 'native', helper))) {
+      throw new Error(`native/${helper} is missing. Run "npm run build:helper" first.`);
+    }
   }
 
   const icon = path.join(root, 'assets', 'icon.ico');

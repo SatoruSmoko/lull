@@ -49,8 +49,19 @@ const els = {
   toast: document.getElementById('toast'),
   mTabTimer: document.getElementById('m-tab-timer'),
   mTabProcesses: document.getElementById('m-tab-processes'),
+  mTabMouse: document.getElementById('m-tab-mouse'),
   timerView: document.getElementById('timer-view'),
   processView: document.getElementById('process-view'),
+  mouseView: document.getElementById('mouse-view'),
+  mousePad: document.getElementById('mouse-pad'),
+  mousePadLabel: document.getElementById('mouse-pad-label'),
+  mousePadDrag: document.getElementById('mouse-pad-drag'),
+  mouseDragToggle: document.getElementById('mouse-drag-toggle'),
+  mouseClickButtons: Array.from(document.querySelectorAll('.mouse-key[data-button]')),
+  mouseWheelButtons: Array.from(document.querySelectorAll('.mouse-key[data-wheel]')),
+  mouseText: document.getElementById('mouse-text'),
+  mouseSend: document.getElementById('mouse-send'),
+  mouseQuickKeys: Array.from(document.querySelectorAll('.quick-key')),
   processSearch: document.getElementById('process-search'),
   processRefresh: document.getElementById('process-refresh'),
   processSummary: document.getElementById('process-summary'),
@@ -96,6 +107,24 @@ let processPollTimer = null;
 let detailPid = null;
 let detailProcess = null;
 let detailBusy = false;
+
+const MOUSE_MOVE_SCALE = 1.5;
+const MOUSE_TAP_MAX_TRAVEL = 10;
+const MOUSE_TAP_MAX_MS = 380;
+const MOUSE_WHEEL_PIXELS_PER_NOTCH = 24;
+const MOUSE_DRAG_IDLE_MS = 30000;
+const WHEEL_DELTA = 120;
+const inputQueue = [];
+let inputInFlight = false;
+let lastInputErrorAt = 0;
+let mouseDragActive = false;
+let dragIdleTimer = null;
+let padPointers = new Map();
+let padGesture = null;
+let padFlushTimer = null;
+let padMoveAccumX = 0;
+let padMoveAccumY = 0;
+let padWheelAccum = 0;
 
 // ---------------------------------------------------------------------------
 // Storage
@@ -204,6 +233,7 @@ function showPair(message) {
   writeStoredToken(null);
   stopPolling();
   stopProcessPolling();
+  pauseMouseControl({ releaseButtons: false });
   hideMobileDetail({ refresh: false });
   els.appView.hidden = true;
   els.quitView.hidden = true;
@@ -224,6 +254,7 @@ function showQuit() {
   activeView = 'quit';
   stopPolling();
   stopProcessPolling();
+  pauseMouseControl({ releaseButtons: false });
   hideMobileDetail({ refresh: false });
   els.appView.hidden = true;
   els.pairView.hidden = true;
@@ -396,7 +427,7 @@ async function startApp() {
 }
 
 // ---------------------------------------------------------------------------
-// Phone views: Timer / Processes
+// Phone views: Timer / Processes / Mouse
 // ---------------------------------------------------------------------------
 
 function stopProcessPolling() {
@@ -418,17 +449,27 @@ function scheduleProcessPolling(delay = PROCESS_REFRESH_MS) {
 }
 
 function setMobileView(view) {
-  if (view !== 'timer' && view !== 'processes') return;
+  if (view !== 'timer' && view !== 'processes' && view !== 'mouse') return;
+  const previous = mobileView;
+  if (previous === 'mouse' && view !== 'mouse') {
+    pauseMouseControl({ releaseButtons: true });
+  }
   mobileView = view;
+  const isTimer = view === 'timer';
   const isProcesses = view === 'processes';
+  const isMouse = view === 'mouse';
 
-  els.timerView.hidden = isProcesses;
+  els.timerView.hidden = !isTimer;
   els.processView.hidden = !isProcesses;
+  els.mouseView.hidden = !isMouse;
   els.appView.classList.toggle('is-processes', isProcesses);
-  els.mTabTimer.classList.toggle('is-active', !isProcesses);
+  els.appView.classList.toggle('is-mouse', isMouse);
+  els.mTabTimer.classList.toggle('is-active', isTimer);
   els.mTabProcesses.classList.toggle('is-active', isProcesses);
-  els.mTabTimer.setAttribute('aria-selected', String(!isProcesses));
+  els.mTabMouse.classList.toggle('is-active', isMouse);
+  els.mTabTimer.setAttribute('aria-selected', String(isTimer));
   els.mTabProcesses.setAttribute('aria-selected', String(isProcesses));
+  els.mTabMouse.setAttribute('aria-selected', String(isMouse));
 
   if (isProcesses) {
     refreshProcesses({ silent: processList.length > 0 });
@@ -442,6 +483,7 @@ function setMobileView(view) {
 
 els.mTabTimer.addEventListener('click', () => setMobileView('timer'));
 els.mTabProcesses.addEventListener('click', () => setMobileView('processes'));
+els.mTabMouse.addEventListener('click', () => setMobileView('mouse'));
 
 function formatBytes(bytes) {
   const value = Number(bytes);
@@ -923,6 +965,370 @@ els.detailConfirmNo.addEventListener('click', hideDetailConfirm);
 els.detailConfirmYes.addEventListener('click', endMobileProcess);
 
 // ---------------------------------------------------------------------------
+// Phone mouse + keyboard
+// ---------------------------------------------------------------------------
+
+function mergeInputPayload(last, next) {
+  if (last.op === 'move' && next.op === 'move') {
+    const dx = last.dx + next.dx;
+    const dy = last.dy + next.dy;
+    if (dx === 0 && dy === 0) inputQueue.pop();
+    else {
+      last.dx = dx;
+      last.dy = dy;
+    }
+    return true;
+  }
+  if ((last.op === 'wheel' || last.op === 'hwheel') && last.op === next.op) {
+    const delta = last.delta + next.delta;
+    if (delta === 0) inputQueue.pop();
+    else last.delta = delta;
+    return true;
+  }
+  return false;
+}
+
+async function pumpInputQueue() {
+  if (inputInFlight || inputQueue.length === 0 || !token || activeView !== 'app') return;
+  const payload = inputQueue.shift();
+  inputInFlight = true;
+  try {
+    const response = await fetch('/api/mouse', {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      keepalive: true,
+    });
+    if (response.status === 401) {
+      inputQueue.length = 0;
+      handleUnauthorized();
+      return;
+    }
+    const data = await response.json().catch(() => null);
+    if (activeView === 'app') setConnection('online');
+    if (!response.ok || !data || data.ok !== true) {
+      const now = Date.now();
+      if (now - lastInputErrorAt > 2500) {
+        lastInputErrorAt = now;
+        showToast((data && data.error) || 'Mouse control failed.', 'error');
+      }
+    }
+  } catch {
+    if (activeView === 'app') setConnection('offline');
+    const now = Date.now();
+    if (now - lastInputErrorAt > 2500) {
+      lastInputErrorAt = now;
+      showToast("Couldn't reach your PC. Check the connection and try again.", 'error');
+    }
+  } finally {
+    inputInFlight = false;
+    if (inputQueue.length > 0 && token && activeView === 'app') pumpInputQueue();
+  }
+}
+
+function enqueueInput(payload) {
+  if (!token || activeView !== 'app') return;
+  const next = Object.assign({}, payload);
+  const last = inputQueue.length > 0 ? inputQueue[inputQueue.length - 1] : null;
+  if (last && mergeInputPayload(last, next)) {
+    pumpInputQueue();
+  } else {
+    inputQueue.push(next);
+    pumpInputQueue();
+  }
+  if (mouseDragActive && payload.op !== 'up') resetDragIdleTimer();
+}
+
+function clearDragIdleTimer() {
+  if (dragIdleTimer !== null) {
+    clearTimeout(dragIdleTimer);
+    dragIdleTimer = null;
+  }
+}
+
+function resetDragIdleTimer() {
+  clearDragIdleTimer();
+  if (!mouseDragActive) return;
+  dragIdleTimer = setTimeout(() => {
+    dragIdleTimer = null;
+    if (!mouseDragActive) return;
+    mouseDragActive = false;
+    updateMouseDragUi();
+  }, MOUSE_DRAG_IDLE_MS);
+}
+
+function setPadActive(active) {
+  els.mousePad.classList.toggle('is-active', active);
+}
+
+function updateMouseDragUi() {
+  els.mouseDragToggle.setAttribute('aria-pressed', String(mouseDragActive));
+  els.mousePad.classList.toggle('is-dragging', mouseDragActive);
+  els.mousePadDrag.hidden = !mouseDragActive;
+  els.mousePadLabel.textContent = mouseDragActive ? 'Drag mode' : 'Touchpad';
+}
+
+function setMouseDrag(active) {
+  if (mouseDragActive === active) return;
+  if (active) {
+    enqueueInput({ op: 'down', button: 'left' });
+    mouseDragActive = true;
+  } else {
+    mouseDragActive = false;
+    enqueueInput({ op: 'up', button: 'left' });
+  }
+  updateMouseDragUi();
+  if (mouseDragActive) resetDragIdleTimer();
+  else clearDragIdleTimer();
+}
+
+function stopPadFlush() {
+  if (padFlushTimer !== null) {
+    clearTimeout(padFlushTimer);
+    padFlushTimer = null;
+  }
+  padMoveAccumX = 0;
+  padMoveAccumY = 0;
+  padWheelAccum = 0;
+}
+
+function flushPadInputs() {
+  padFlushTimer = null;
+  const dx = Math.trunc(padMoveAccumX);
+  const dy = Math.trunc(padMoveAccumY);
+  if (dx !== 0 || dy !== 0) {
+    padMoveAccumX -= dx;
+    padMoveAccumY -= dy;
+    enqueueInput({ op: 'move', dx, dy });
+  }
+  if (Math.abs(padWheelAccum) >= WHEEL_DELTA) {
+    const notches = Math.trunc(padWheelAccum / WHEEL_DELTA);
+    padWheelAccum -= notches * WHEEL_DELTA;
+    if (notches !== 0) enqueueInput({ op: 'wheel', delta: notches * WHEEL_DELTA });
+  }
+}
+
+function schedulePadFlush() {
+  if (padFlushTimer !== null) return;
+  padFlushTimer = setTimeout(flushPadInputs, 16);
+}
+
+function pauseMouseControl({ releaseButtons = true } = {}) {
+  const wasDragging = mouseDragActive;
+  stopPadFlush();
+  if (padPointers.size > 0) {
+    for (const pointerId of Array.from(padPointers.keys())) {
+      try {
+        els.mousePad.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+  padPointers.clear();
+  padGesture = null;
+  setPadActive(false);
+  inputQueue.length = 0;
+  clearDragIdleTimer();
+  if (wasDragging) {
+    mouseDragActive = false;
+    updateMouseDragUi();
+    if (releaseButtons && token && activeView === 'app') {
+      enqueueInput({ op: 'up', button: 'left' });
+    }
+  } else {
+    updateMouseDragUi();
+  }
+}
+
+function padMidpoint() {
+  const pointers = Array.from(padPointers.values());
+  if (pointers.length < 2) return null;
+  return {
+    x: (pointers[0].x + pointers[1].x) / 2,
+    y: (pointers[0].y + pointers[1].y) / 2,
+  };
+}
+
+function onPadPointerDown(event) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  if (padPointers.has(event.pointerId)) return;
+  event.preventDefault();
+
+  if (padPointers.size === 0) {
+    padGesture = {
+      startedAt: performance.now(),
+      multi: false,
+      moved: false,
+      travel: 0,
+      lastMidX: 0,
+      lastMidY: 0,
+    };
+  }
+
+  padPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  try {
+    els.mousePad.setPointerCapture(event.pointerId);
+  } catch {
+    // Pointer capture is a nice-to-have; movement still works inside the pad.
+  }
+
+  if (padPointers.size === 2 && padGesture) {
+    padGesture.multi = true;
+    padGesture.moved = padGesture.travel > MOUSE_TAP_MAX_TRAVEL;
+    padGesture.travel = 0;
+    const mid = padMidpoint();
+    if (mid) {
+      padGesture.lastMidX = mid.x;
+      padGesture.lastMidY = mid.y;
+    }
+  }
+
+  setPadActive(true);
+}
+
+function onPadPointerMove(event) {
+  const pointer = padPointers.get(event.pointerId);
+  if (!pointer || !padGesture) return;
+  event.preventDefault();
+
+  const dx = event.clientX - pointer.x;
+  const dy = event.clientY - pointer.y;
+  pointer.x = event.clientX;
+  pointer.y = event.clientY;
+
+  if (padGesture.multi) {
+    if (padPointers.size < 2) return;
+    const mid = padMidpoint();
+    if (!mid) return;
+    const moveX = mid.x - padGesture.lastMidX;
+    const moveY = mid.y - padGesture.lastMidY;
+    padGesture.lastMidX = mid.x;
+    padGesture.lastMidY = mid.y;
+    if (moveX !== 0 || moveY !== 0) {
+      padGesture.travel += Math.abs(moveX) + Math.abs(moveY);
+      if (padGesture.travel > MOUSE_TAP_MAX_TRAVEL) padGesture.moved = true;
+      padWheelAccum += moveY * (WHEEL_DELTA / MOUSE_WHEEL_PIXELS_PER_NOTCH);
+      schedulePadFlush();
+    }
+    return;
+  }
+
+  if (dx !== 0 || dy !== 0) {
+    padGesture.travel += Math.abs(dx) + Math.abs(dy);
+    if (padGesture.travel > MOUSE_TAP_MAX_TRAVEL) padGesture.moved = true;
+    padMoveAccumX += dx * MOUSE_MOVE_SCALE;
+    padMoveAccumY += dy * MOUSE_MOVE_SCALE;
+    schedulePadFlush();
+  }
+}
+
+function onPadPointerEnd(event, cancelled) {
+  if (!padPointers.has(event.pointerId)) return;
+  if (event.preventDefault) event.preventDefault();
+  padPointers.delete(event.pointerId);
+  try {
+    els.mousePad.releasePointerCapture(event.pointerId);
+  } catch {
+    // Ignore.
+  }
+  if (cancelled && padGesture) padGesture.moved = true;
+
+  if (padPointers.size === 0) {
+    const gesture = padGesture;
+    padGesture = null;
+    setPadActive(false);
+
+    if (
+      gesture &&
+      !cancelled &&
+      !gesture.moved &&
+      performance.now() - gesture.startedAt <= MOUSE_TAP_MAX_MS
+    ) {
+      if (gesture.multi) {
+        enqueueInput({ op: 'click', button: 'right', count: 1 });
+      } else if (mouseDragActive) {
+        setMouseDrag(false);
+      } else {
+        enqueueInput({ op: 'click', button: 'left', count: 1 });
+      }
+    }
+    schedulePadFlush();
+  }
+}
+
+els.mousePad.addEventListener('pointerdown', onPadPointerDown);
+els.mousePad.addEventListener('pointermove', onPadPointerMove);
+els.mousePad.addEventListener('pointerup', (event) => onPadPointerEnd(event, false));
+els.mousePad.addEventListener('pointercancel', (event) => onPadPointerEnd(event, true));
+els.mousePad.addEventListener('lostpointercapture', (event) => {
+  if (padPointers.has(event.pointerId)) onPadPointerEnd(event, true);
+});
+els.mousePad.addEventListener('contextmenu', (event) => event.preventDefault());
+
+els.mouseClickButtons.forEach((button) => {
+  button.addEventListener('click', () => {
+    const buttonName = button.dataset.button;
+    if (!buttonName) return;
+    const count = Number(button.dataset.count) || 1;
+    if (mouseDragActive) setMouseDrag(false);
+    enqueueInput({ op: 'click', button: buttonName, count });
+  });
+});
+
+els.mouseWheelButtons.forEach((button) => {
+  button.addEventListener('click', () => {
+    const delta = Number(button.dataset.wheel);
+    if (Number.isFinite(delta) && delta !== 0) enqueueInput({ op: 'wheel', delta });
+  });
+});
+
+els.mouseDragToggle.addEventListener('click', () => {
+  setMouseDrag(!mouseDragActive);
+});
+
+function sendMouseText() {
+  const text = els.mouseText.value;
+  if (!text) return;
+  enqueueInput({ op: 'text', text });
+  els.mouseText.value = '';
+}
+
+els.mouseSend.addEventListener('click', sendMouseText);
+els.mouseText.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    sendMouseText();
+  }
+});
+
+els.mouseQuickKeys.forEach((button) => {
+  button.addEventListener('click', () => {
+    const key = button.dataset.key;
+    if (key) enqueueInput({ op: 'key', key });
+  });
+});
+
+window.addEventListener('pagehide', () => {
+  clearDragIdleTimer();
+  if (!mouseDragActive || !token) return;
+  mouseDragActive = false;
+  updateMouseDragUi();
+  try {
+    fetch('/api/mouse', {
+      method: 'POST',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ op: 'up', button: 'left' }),
+      cache: 'no-store',
+      keepalive: true,
+    });
+  } catch {
+    // Nothing else we can do while the page is going away.
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
 
@@ -1117,6 +1523,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopPolling();
     stopProcessPolling();
+    if (mobileView === 'mouse' || mouseDragActive) {
+      pauseMouseControl({ releaseButtons: true });
+    }
   } else if (activeView === 'app' && token) {
     refreshState().then(() => schedulePoll(200));
     if (mobileView === 'processes' && els.detailOverlay.hidden) {

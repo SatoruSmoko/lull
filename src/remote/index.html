@@ -90,6 +90,16 @@
         >
           Processes
         </button>
+        <button
+          id="m-tab-mouse"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="mouse-view"
+        >
+          Mouse
+        </button>
       </nav>
 
       <main class="content" id="timer-view" role="tabpanel" aria-labelledby="m-tab-timer">
@@ -257,6 +267,69 @@
         </div>
 
         <p class="process-error" id="process-error" role="alert" hidden></p>
+      </main>
+
+      <main class="mouse-view" id="mouse-view" role="tabpanel" aria-labelledby="m-tab-mouse" hidden>
+        <div
+          class="mouse-pad"
+          id="mouse-pad"
+          role="application"
+          aria-label="Touchpad: drag to move the pointer, tap to left click, two-finger drag to scroll, two-finger tap to right click"
+        >
+          <div class="mouse-pad-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M6.2 3.6v14.2l3.6-3.4 2.5 5.7 2.2-1-2.5-5.5h4.9L6.2 3.6Z" />
+            </svg>
+          </div>
+          <div class="mouse-pad-label" id="mouse-pad-label">Touchpad</div>
+          <div class="mouse-pad-hint">Drag to move · tap to click<br />Two fingers: tap right click · drag to scroll</div>
+          <div class="mouse-pad-drag" id="mouse-pad-drag" hidden>Left button held — drag to move stuff</div>
+        </div>
+
+        <div class="mouse-clicks" role="group" aria-label="Mouse clicks">
+          <button class="mouse-key" id="mouse-click-left" type="button" data-button="left" data-count="1">Left</button>
+          <button class="mouse-key" id="mouse-click-right" type="button" data-button="right" data-count="1">Right</button>
+          <button class="mouse-key" id="mouse-click-middle" type="button" data-button="middle" data-count="1">Middle</button>
+          <button class="mouse-key" id="mouse-click-double" type="button" data-button="left" data-count="2">Double</button>
+          <button class="mouse-key mouse-key-scroll" type="button" data-wheel="360" aria-label="Scroll up">Scroll ↑</button>
+          <button class="mouse-key mouse-key-scroll" type="button" data-wheel="-360" aria-label="Scroll down">Scroll ↓</button>
+          <button
+            class="mouse-key mouse-key-toggle"
+            id="mouse-drag-toggle"
+            type="button"
+            aria-pressed="false"
+          >
+            Drag
+          </button>
+        </div>
+
+        <section class="mouse-typing" aria-label="Keyboard input">
+          <div class="mouse-type-row">
+            <label class="sr-only" for="mouse-text">Type text on your PC</label>
+            <input
+              class="mouse-text-input"
+              id="mouse-text"
+              type="text"
+              placeholder="Type on your PC…"
+              maxlength="500"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              enterkeyhint="send"
+            />
+            <button class="btn btn-primary mouse-send-btn" id="mouse-send" type="button">Send</button>
+          </div>
+          <div class="mouse-quick-keys" role="group" aria-label="Quick keys">
+            <button class="quick-key" type="button" data-key="enter">Enter</button>
+            <button class="quick-key" type="button" data-key="backspace">Backspace</button>
+            <button class="quick-key" type="button" data-key="tab">Tab</button>
+            <button class="quick-key" type="button" data-key="esc">Esc</button>
+            <button class="quick-key" type="button" data-key="left" aria-label="Left arrow">←</button>
+            <button class="quick-key" type="button" data-key="up" aria-label="Up arrow">↑</button>
+            <button class="quick-key" type="button" data-key="down" aria-label="Down arrow">↓</button>
+            <button class="quick-key" type="button" data-key="right" aria-label="Right arrow">→</button>
+          </div>
+        </section>
       </main>
     </div>
 
