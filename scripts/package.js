@@ -7,7 +7,7 @@ const pkg = require(path.join(root, 'package.json'));
 const releaseDir = path.join(root, 'release');
 
 async function main() {
-  for (const helper of ['DisplayOff.exe', 'ProcessHelper.exe', 'InputHelper.exe']) {
+  for (const helper of ['DisplayOff.exe', 'ProcessHelper.exe', 'InputHelper.exe', 'AppHelper.exe']) {
     if (!fs.existsSync(path.join(root, 'native', helper))) {
       throw new Error(`native/${helper} is missing. Run "npm run build:helper" first.`);
     }

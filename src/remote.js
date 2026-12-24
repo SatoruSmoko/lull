@@ -373,6 +373,62 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
       return;
     }
 
+    if (pathname === '/api/apps' || pathname === '/api/apps/icons') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      const handler = pathname === '/api/apps' ? actions.listApps : actions.listAppIcons;
+      if (typeof handler !== 'function') {
+        sendJson(res, 500, { ok: false, error: 'Desktop apps are not available.' });
+        return;
+      }
+      try {
+        const data = await handler();
+        sendJson(res, 200, { ok: true, data });
+      } catch (error) {
+        sendJson(res, error && Number.isInteger(error.statusCode) ? error.statusCode : 500, {
+          ok: false,
+          error: error && error.message ? error.message : 'Could not load desktop apps.',
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/apps/open' || pathname === '/api/apps/pin') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      const isPin = pathname === '/api/apps/pin';
+      const handler = isPin ? actions.setAppPinned : actions.openApp;
+      if (typeof handler !== 'function') {
+        sendJson(res, 500, { ok: false, error: 'Desktop apps are not available.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body.ok) {
+        sendJson(res, body.status, { ok: false, error: body.error });
+        return;
+      }
+      const id = typeof body.value.id === 'string' ? body.value.id : '';
+      const pinned = body.value.pinned;
+      if (isPin && typeof pinned !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'pinned must be true or false.' });
+        return;
+      }
+      try {
+        const data = isPin ? await handler(id, pinned) : await handler(id);
+        sendJson(res, 200, { ok: true, state: getState(), data });
+      } catch (error) {
+        sendJson(res, error && Number.isInteger(error.statusCode) ? error.statusCode : 500, {
+          ok: false,
+          error: error && error.message ? error.message : 'The app command failed.',
+        });
+      }
+      return;
+    }
+
     if (pathname === '/api/processes/detail' || pathname === '/api/processes/end') {
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'Method not allowed.' });

@@ -48,11 +48,29 @@ const els = {
   btnStart: document.getElementById('btn-start'),
   toast: document.getElementById('toast'),
   mTabTimer: document.getElementById('m-tab-timer'),
+  mTabApps: document.getElementById('m-tab-apps'),
   mTabProcesses: document.getElementById('m-tab-processes'),
   mTabMouse: document.getElementById('m-tab-mouse'),
   timerView: document.getElementById('timer-view'),
+  appsView: document.getElementById('apps-view'),
   processView: document.getElementById('process-view'),
   mouseView: document.getElementById('mouse-view'),
+  appSearch: document.getElementById('app-search'),
+  appsRefresh: document.getElementById('apps-refresh'),
+  appsSummary: document.getElementById('apps-summary'),
+  appsScroll: document.getElementById('apps-scroll'),
+  pinnedSection: document.getElementById('pinned-section'),
+  pinnedGrid: document.getElementById('pinned-grid'),
+  pinnedEmpty: document.getElementById('pinned-empty'),
+  pinnedCount: document.getElementById('pinned-count'),
+  allAppsSection: document.getElementById('all-apps-section'),
+  allAppsTitle: document.getElementById('all-apps-title'),
+  allAppsCount: document.getElementById('all-apps-count'),
+  appsList: document.getElementById('apps-list'),
+  appsEmpty: document.getElementById('apps-empty'),
+  appsEmptyTitle: document.getElementById('apps-empty-title'),
+  appsEmptySub: document.getElementById('apps-empty-sub'),
+  appsError: document.getElementById('apps-error'),
   mousePad: document.getElementById('mouse-pad'),
   mousePadLabel: document.getElementById('mouse-pad-label'),
   mousePadDrag: document.getElementById('mouse-pad-drag'),
@@ -107,6 +125,21 @@ let processPollTimer = null;
 let detailPid = null;
 let detailProcess = null;
 let detailBusy = false;
+
+const APPS_REFRESH_MS = 5000;
+let appsList = [];
+let appsPinned = [];
+let appsIcons = {};
+let appsLoaded = false;
+let appsLoading = false;
+let appsIconsLoading = false;
+let appsIconsFetched = false;
+let appsIconsNextTry = 0;
+let appsRequestSeq = 0;
+let appsPollTimer = null;
+let appsQuery = '';
+const appsOpening = new Set();
+const appsPinPending = new Set();
 
 const MOUSE_MOVE_SCALE = 1.5;
 const MOUSE_TAP_MAX_TRAVEL = 10;
@@ -233,6 +266,7 @@ function showPair(message) {
   writeStoredToken(null);
   stopPolling();
   stopProcessPolling();
+  stopAppsPolling();
   pauseMouseControl({ releaseButtons: false });
   hideMobileDetail({ refresh: false });
   els.appView.hidden = true;
@@ -254,6 +288,7 @@ function showQuit() {
   activeView = 'quit';
   stopPolling();
   stopProcessPolling();
+  stopAppsPolling();
   pauseMouseControl({ releaseButtons: false });
   hideMobileDetail({ refresh: false });
   els.appView.hidden = true;
@@ -427,7 +462,7 @@ async function startApp() {
 }
 
 // ---------------------------------------------------------------------------
-// Phone views: Timer / Processes / Mouse
+// Phone views: Timer / Desktop / Processes / Mouse
 // ---------------------------------------------------------------------------
 
 function stopProcessPolling() {
@@ -449,25 +484,30 @@ function scheduleProcessPolling(delay = PROCESS_REFRESH_MS) {
 }
 
 function setMobileView(view) {
-  if (view !== 'timer' && view !== 'processes' && view !== 'mouse') return;
+  if (view !== 'timer' && view !== 'apps' && view !== 'processes' && view !== 'mouse') return;
   const previous = mobileView;
   if (previous === 'mouse' && view !== 'mouse') {
     pauseMouseControl({ releaseButtons: true });
   }
   mobileView = view;
   const isTimer = view === 'timer';
+  const isApps = view === 'apps';
   const isProcesses = view === 'processes';
   const isMouse = view === 'mouse';
 
   els.timerView.hidden = !isTimer;
+  els.appsView.hidden = !isApps;
   els.processView.hidden = !isProcesses;
   els.mouseView.hidden = !isMouse;
+  els.appView.classList.toggle('is-apps', isApps);
   els.appView.classList.toggle('is-processes', isProcesses);
   els.appView.classList.toggle('is-mouse', isMouse);
   els.mTabTimer.classList.toggle('is-active', isTimer);
+  els.mTabApps.classList.toggle('is-active', isApps);
   els.mTabProcesses.classList.toggle('is-active', isProcesses);
   els.mTabMouse.classList.toggle('is-active', isMouse);
   els.mTabTimer.setAttribute('aria-selected', String(isTimer));
+  els.mTabApps.setAttribute('aria-selected', String(isApps));
   els.mTabProcesses.setAttribute('aria-selected', String(isProcesses));
   els.mTabMouse.setAttribute('aria-selected', String(isMouse));
 
@@ -478,10 +518,17 @@ function setMobileView(view) {
     stopProcessPolling();
     hideMobileDetail({ refresh: false });
   }
+  if (isApps) {
+    refreshApps({ silent: appsList.length > 0 });
+    scheduleAppsPolling();
+  } else {
+    stopAppsPolling();
+  }
   window.scrollTo(0, 0);
 }
 
 els.mTabTimer.addEventListener('click', () => setMobileView('timer'));
+els.mTabApps.addEventListener('click', () => setMobileView('apps'));
 els.mTabProcesses.addEventListener('click', () => setMobileView('processes'));
 els.mTabMouse.addEventListener('click', () => setMobileView('mouse'));
 
@@ -525,7 +572,7 @@ function formatDateTime(iso) {
   });
 }
 
-async function processFetch(path, { method = 'GET', body } = {}) {
+async function apiFetch(path, { method = 'GET', body } = {}) {
   if (!token) return { ok: false, error: 'Not paired.' };
   try {
     const headers = apiHeaders(method === 'POST' ? { 'Content-Type': 'application/json' } : undefined);
@@ -664,7 +711,7 @@ async function refreshProcesses({ silent = false } = {}) {
   els.processRefresh.classList.add('is-spinning');
 
   try {
-    const result = await processFetch('/api/processes');
+    const result = await apiFetch('/api/processes');
     if (seq !== processRequestSeq) return;
 
     if (!result || !result.ok) {
@@ -896,7 +943,7 @@ async function openMobileDetail(pid) {
   loading.textContent = 'Loading process details…';
   els.detailBody.replaceChildren(loading);
 
-  const result = await processFetch('/api/processes/detail', { method: 'POST', body: { pid } });
+  const result = await apiFetch('/api/processes/detail', { method: 'POST', body: { pid } });
   if (detailPid !== pid || els.detailOverlay.hidden) return;
 
   if (!result || !result.ok) {
@@ -924,7 +971,7 @@ async function endMobileProcess() {
 
   let failed = false;
   try {
-    const result = await processFetch('/api/processes/end', { method: 'POST', body: { pid } });
+    const result = await apiFetch('/api/processes/end', { method: 'POST', body: { pid } });
     if (detailPid !== pid || els.detailOverlay.hidden) return;
     if (!result || !result.ok) {
       if (result && result.unauthorized) return;
@@ -963,6 +1010,379 @@ els.detailEnd.addEventListener('click', () => {
 
 els.detailConfirmNo.addEventListener('click', hideDetailConfirm);
 els.detailConfirmYes.addEventListener('click', endMobileProcess);
+
+// ---------------------------------------------------------------------------
+// Phone desktop apps
+// ---------------------------------------------------------------------------
+
+function stopAppsPolling() {
+  if (appsPollTimer) {
+    clearTimeout(appsPollTimer);
+    appsPollTimer = null;
+  }
+}
+
+function scheduleAppsPolling(delay = APPS_REFRESH_MS) {
+  stopAppsPolling();
+  if (document.hidden || !token || activeView !== 'app' || mobileView !== 'apps') return;
+  appsPollTimer = setTimeout(async () => {
+    appsPollTimer = null;
+    if (mobileView !== 'apps' || document.hidden || activeView !== 'app') return;
+    await refreshApps({ silent: true });
+    scheduleAppsPolling();
+  }, delay);
+}
+
+function safeIconUrl(value) {
+  return typeof value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value) ? value : null;
+}
+
+function makeAppIcon(app, large = false) {
+  const wrap = document.createElement('span');
+  wrap.className = `app-icon-wrap${large ? ' is-large' : ''}`;
+  const icon = safeIconUrl(appsIcons[app.id]);
+  if (icon) {
+    const img = document.createElement('img');
+    img.className = 'app-icon';
+    img.src = icon;
+    img.alt = '';
+    img.draggable = false;
+    img.decoding = 'async';
+    wrap.append(img);
+  } else {
+    const fallback = document.createElement('span');
+    fallback.className = 'app-icon app-icon-fallback';
+    const initial = (app.name || '?').trim().charAt(0) || '?';
+    fallback.textContent = initial;
+    fallback.setAttribute('aria-hidden', 'true');
+    wrap.append(fallback);
+  }
+  return wrap;
+}
+
+function appendAppStatus(container, app, opening) {
+  const status = document.createElement('span');
+  status.className = `app-badge${opening ? ' is-opening' : app.running ? ' is-open' : ''}`;
+  status.textContent = opening ? 'Opening…' : app.running ? 'Open' : 'Closed';
+  container.append(status);
+}
+
+function buildPinnedTile(app) {
+  const opening = appsOpening.has(app.id);
+  const pinPending = appsPinPending.has(app.id);
+
+  const tile = document.createElement('div');
+  tile.className = 'pinned-tile';
+
+  const openButton = document.createElement('button');
+  openButton.type = 'button';
+  openButton.className = 'pinned-open';
+  openButton.disabled = opening;
+  openButton.setAttribute(
+    'aria-label',
+    `${opening ? 'Opening' : 'Open'} ${app.name}${app.running ? ' (running)' : ''}`,
+  );
+  openButton.title = `Open ${app.name}`;
+  openButton.append(makeAppIcon(app, true));
+
+  const name = document.createElement('span');
+  name.className = 'pinned-name';
+  name.textContent = app.name;
+  openButton.append(name);
+
+  const status = document.createElement('span');
+  status.className = `pinned-status${opening ? ' is-opening' : app.running ? ' is-open' : ''}`;
+  status.textContent = opening ? 'Opening…' : app.running ? 'Open' : 'Closed';
+  openButton.append(status);
+  openButton.addEventListener('click', () => openDesktopApp(app));
+
+  const unpin = document.createElement('button');
+  unpin.type = 'button';
+  unpin.className = 'pinned-unpin';
+  unpin.disabled = pinPending;
+  unpin.textContent = '×';
+  unpin.title = `Unpin ${app.name}`;
+  unpin.setAttribute('aria-label', `Unpin ${app.name}`);
+  unpin.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setAppPinned(app, false);
+  });
+
+  tile.append(openButton, unpin);
+  return tile;
+}
+
+function buildAppRow(app) {
+  const opening = appsOpening.has(app.id);
+  const pinPending = appsPinPending.has(app.id);
+
+  const row = document.createElement('div');
+  row.className = 'app-row';
+  row.setAttribute('role', 'listitem');
+
+  const openButton = document.createElement('button');
+  openButton.type = 'button';
+  openButton.className = 'app-open';
+  openButton.disabled = opening;
+  openButton.setAttribute(
+    'aria-label',
+    `${opening ? 'Opening' : 'Open'} ${app.name}${app.running ? ' (running)' : ''}`,
+  );
+  openButton.title = `Open ${app.name}`;
+  openButton.append(makeAppIcon(app));
+
+  const main = document.createElement('span');
+  main.className = 'app-main';
+
+  const nameLine = document.createElement('span');
+  nameLine.className = 'app-name-line';
+  const name = document.createElement('span');
+  name.className = 'app-name';
+  name.textContent = app.name;
+  nameLine.append(name);
+  appendAppStatus(nameLine, app, opening);
+  main.append(nameLine);
+
+  const sub = document.createElement('span');
+  sub.className = 'app-sub';
+  sub.textContent = app.folder || 'Start Menu';
+  main.append(sub);
+  openButton.append(main);
+  openButton.addEventListener('click', () => openDesktopApp(app));
+
+  const pinButton = document.createElement('button');
+  pinButton.type = 'button';
+  pinButton.className = `app-pin-btn${app.pinned ? ' is-pinned' : ''}`;
+  pinButton.disabled = pinPending;
+  pinButton.textContent = app.pinned ? 'Unpin' : 'Pin';
+  pinButton.title = app.pinned ? `Unpin ${app.name}` : `Pin ${app.name}`;
+  pinButton.setAttribute('aria-label', app.pinned ? `Unpin ${app.name}` : `Pin ${app.name}`);
+  pinButton.setAttribute('aria-pressed', String(Boolean(app.pinned)));
+  pinButton.addEventListener('click', () => setAppPinned(app, !app.pinned));
+
+  row.append(openButton, pinButton);
+  return row;
+}
+
+function renderApps({ resetScroll = false } = {}) {
+  const scrollTop = resetScroll ? 0 : els.appsScroll.scrollTop;
+  const query = appsQuery.trim().toLowerCase();
+  const hasQuery = query.length > 0;
+  const byId = new Map(appsList.map((app) => [app.id, app]));
+  const pinnedApps = appsPinned.map((id) => byId.get(id)).filter(Boolean);
+  const runningCount = appsList.filter((app) => app.running).length;
+  const filtered = hasQuery
+    ? appsList.filter((app) => `${app.name || ''} ${app.folder || ''}`.toLowerCase().includes(query))
+    : appsList;
+
+  if (!appsLoaded) {
+    els.appsSummary.textContent = appsLoading ? 'Loading apps…' : 'Couldn’t load apps';
+  } else if (hasQuery) {
+    els.appsSummary.textContent = `${filtered.length} of ${appsList.length} apps`;
+  } else {
+    els.appsSummary.textContent = `${appsList.length} apps · ${runningCount} open`;
+  }
+
+  const showPinned = appsLoaded && !hasQuery && appsList.length > 0;
+  els.pinnedSection.hidden = !showPinned;
+  if (showPinned) {
+    els.pinnedCount.textContent = pinnedApps.length > 0 ? `${pinnedApps.length} pinned` : '';
+    els.pinnedEmpty.hidden = pinnedApps.length > 0;
+    els.pinnedGrid.hidden = pinnedApps.length === 0;
+    const pinnedFragment = document.createDocumentFragment();
+    pinnedApps.forEach((app) => pinnedFragment.append(buildPinnedTile(app)));
+    els.pinnedGrid.replaceChildren(pinnedFragment);
+  } else {
+    els.pinnedGrid.replaceChildren();
+  }
+
+  const showAll = appsLoaded && appsList.length > 0;
+  els.allAppsSection.hidden = !showAll;
+  els.allAppsTitle.textContent = hasQuery ? 'Search results' : 'All apps';
+  els.allAppsCount.textContent = hasQuery ? `${filtered.length} found` : `${appsList.length} apps`;
+  if (showAll) {
+    const listFragment = document.createDocumentFragment();
+    filtered.forEach((app) => listFragment.append(buildAppRow(app)));
+    els.appsList.replaceChildren(listFragment);
+  } else {
+    els.appsList.replaceChildren();
+  }
+
+  let showEmpty = false;
+  let emptyTitle = '';
+  let emptySub = '';
+  if (!appsLoaded) {
+    showEmpty = true;
+    if (appsLoading) {
+      emptyTitle = 'Loading apps…';
+      emptySub = 'Reading Start Menu shortcuts on your PC.';
+    } else {
+      emptyTitle = 'Couldn’t load apps';
+      emptySub = 'Check the connection and tap refresh to try again.';
+    }
+  } else if (hasQuery && filtered.length === 0) {
+    showEmpty = true;
+    emptyTitle = 'No matching apps';
+    emptySub = 'Try a different search.';
+  } else if (appsList.length === 0) {
+    showEmpty = true;
+    emptyTitle = 'No apps found';
+    emptySub = 'Lull didn’t find any launchable Start Menu shortcuts on your PC.';
+  }
+  els.appsEmpty.hidden = !showEmpty;
+  if (showEmpty) {
+    els.appsEmptyTitle.textContent = emptyTitle;
+    els.appsEmptySub.textContent = emptySub;
+  }
+
+  els.appsScroll.scrollTop = scrollTop;
+}
+
+async function refreshAppIcons() {
+  if (appsIconsLoading || !token) return;
+  appsIconsLoading = true;
+  try {
+    const result = await apiFetch('/api/apps/icons');
+    if (!result || !result.ok) {
+      if (result && result.unauthorized) return;
+      appsIconsNextTry = Date.now() + 15000;
+      return;
+    }
+    const rawIcons = result.data && result.data.icons;
+    if (rawIcons && typeof rawIcons === 'object' && !Array.isArray(rawIcons)) {
+      const next = {};
+      for (const [id, value] of Object.entries(rawIcons)) {
+        if (!/^[a-f0-9]{12}$/.test(id)) continue;
+        const icon = safeIconUrl(value);
+        if (icon) next[id] = icon;
+      }
+      appsIcons = Object.assign({}, appsIcons, next);
+    }
+    appsIconsFetched = true;
+    appsIconsNextTry = 0;
+  } catch {
+    appsIconsNextTry = Date.now() + 15000;
+  } finally {
+    appsIconsLoading = false;
+    renderApps();
+  }
+}
+
+async function refreshApps({ silent = false, reloadIcons = false } = {}) {
+  if (appsLoading || !token) return;
+  appsLoading = true;
+  const seq = ++appsRequestSeq;
+  if (reloadIcons) {
+    appsIconsFetched = false;
+    appsIconsNextTry = 0;
+  }
+  if (!appsLoaded) renderApps();
+  els.appsRefresh.classList.add('is-spinning');
+  els.appsError.hidden = true;
+
+  if (!appsIconsFetched && !appsIconsLoading && Date.now() >= appsIconsNextTry) {
+    refreshAppIcons();
+  }
+
+  try {
+    const result = await apiFetch('/api/apps');
+    if (seq !== appsRequestSeq) return;
+    if (!result || !result.ok) {
+      if (result && result.unauthorized) return;
+      els.appsError.textContent = (result && result.error) || 'Could not load desktop apps.';
+      els.appsError.hidden = false;
+      return;
+    }
+
+    const data = result.data || {};
+    appsList = Array.isArray(data.apps)
+      ? data.apps.filter((app) => app && typeof app.id === 'string')
+      : [];
+    appsPinned = Array.isArray(data.pinned)
+      ? data.pinned.filter((id) => typeof id === 'string')
+      : [];
+    appsLoaded = true;
+    els.appsError.hidden = true;
+    if (
+      appsList.some((app) => app.hasIcon && !appsIcons[app.id]) &&
+      !appsIconsLoading &&
+      Date.now() >= appsIconsNextTry
+    ) {
+      refreshAppIcons();
+    }
+  } finally {
+    if (seq === appsRequestSeq) {
+      appsLoading = false;
+      els.appsRefresh.classList.remove('is-spinning');
+      renderApps();
+    }
+  }
+}
+
+async function openDesktopApp(app) {
+  if (!app || appsOpening.has(app.id) || !token) return;
+  appsOpening.add(app.id);
+  renderApps();
+  try {
+    const result = await apiFetch('/api/apps/open', { method: 'POST', body: { id: app.id } });
+    if (!result || !result.ok) {
+      if (result && result.unauthorized) return;
+      showToast((result && result.error) || `Couldn't open ${app.name}.`, 'error');
+      return;
+    }
+    if (result.state) render(result.state);
+    showToast(`Opening ${app.name} on your PC…`, 'info', 2600);
+    setTimeout(() => {
+      if (activeView === 'app' && token && mobileView === 'apps') {
+        refreshApps({ silent: true });
+      }
+    }, 1600);
+  } finally {
+    appsOpening.delete(app.id);
+    renderApps();
+  }
+}
+
+async function setAppPinned(app, pinned) {
+  if (!app || appsPinPending.has(app.id) || !token) return;
+  appsPinPending.add(app.id);
+  renderApps();
+  try {
+    const result = await apiFetch('/api/apps/pin', {
+      method: 'POST',
+      body: { id: app.id, pinned: Boolean(pinned) },
+    });
+    if (!result || !result.ok) {
+      if (result && result.unauthorized) return;
+      showToast((result && result.error) || "Couldn't update pinned apps.", 'error');
+      return;
+    }
+    const nextPinned = result.data && Array.isArray(result.data.pinned) ? result.data.pinned : null;
+    if (nextPinned) {
+      appsPinned = nextPinned;
+    } else {
+      appsPinned = pinned
+        ? appsPinned.concat(appsPinned.includes(app.id) ? [] : [app.id])
+        : appsPinned.filter((id) => id !== app.id);
+    }
+    const pinnedSet = new Set(appsPinned);
+    appsList = appsList.map((item) => ({ ...item, pinned: pinnedSet.has(item.id) }));
+    if (result.state) render(result.state);
+    showToast(pinned ? `Pinned ${app.name}` : `Unpinned ${app.name}`, 'info', 2200);
+  } finally {
+    appsPinPending.delete(app.id);
+    renderApps();
+  }
+}
+
+els.appSearch.addEventListener('input', () => {
+  appsQuery = els.appSearch.value || '';
+  renderApps({ resetScroll: true });
+});
+
+els.appsRefresh.addEventListener('click', () => {
+  refreshApps({ silent: appsList.length > 0, reloadIcons: !appsIconsFetched });
+});
 
 // ---------------------------------------------------------------------------
 // Phone mouse + keyboard
@@ -1523,6 +1943,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopPolling();
     stopProcessPolling();
+    stopAppsPolling();
     if (mobileView === 'mouse' || mouseDragActive) {
       pauseMouseControl({ releaseButtons: true });
     }
@@ -1531,6 +1952,10 @@ document.addEventListener('visibilitychange', () => {
     if (mobileView === 'processes' && els.detailOverlay.hidden) {
       refreshProcesses({ silent: processList.length > 0 });
       scheduleProcessPolling();
+    }
+    if (mobileView === 'apps') {
+      refreshApps({ silent: appsList.length > 0 });
+      scheduleAppsPolling();
     }
   }
 });

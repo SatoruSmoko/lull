@@ -81,6 +81,16 @@
           Timer
         </button>
         <button
+          id="m-tab-apps"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="apps-view"
+        >
+          Desktop
+        </button>
+        <button
           id="m-tab-processes"
           class="view-tab"
           type="button"
@@ -223,6 +233,64 @@
           <button class="utility" id="btn-show" type="button">Show on PC</button>
           <button class="utility utility-danger" id="btn-quit" type="button">Quit Lull</button>
         </footer>
+      </main>
+
+      <main class="apps-view" id="apps-view" role="tabpanel" aria-labelledby="m-tab-apps" hidden>
+        <div class="process-toolbar apps-toolbar">
+          <label class="process-search apps-search">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.4" />
+              <path d="M10.4 10.4L14 14" />
+            </svg>
+            <input
+              id="app-search"
+              type="search"
+              placeholder="Search apps…"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Search desktop apps"
+            />
+          </label>
+          <button class="icon-btn" id="apps-refresh" type="button" title="Refresh apps" aria-label="Refresh apps">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M13.2 6.7A5.4 5.4 0 1 0 13.4 9" />
+              <path d="M13.4 3.2v3.7H9.7" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="process-meta apps-meta">
+          <span id="apps-summary">Loading apps…</span>
+          <span class="apps-tip" id="apps-tip">Tap an app to open it</span>
+        </div>
+
+        <div class="apps-scroll" id="apps-scroll">
+          <section class="pinned-section" id="pinned-section" aria-label="Pinned apps" hidden>
+            <div class="apps-section-head">
+              <h2>Pinned</h2>
+              <span id="pinned-count"></span>
+            </div>
+            <div class="pinned-grid" id="pinned-grid"></div>
+            <div class="pinned-empty" id="pinned-empty" hidden>
+              Pin your favorite apps so they’re one tap away.
+            </div>
+          </section>
+
+          <section class="all-apps-section" id="all-apps-section" aria-label="All apps" hidden>
+            <div class="apps-section-head">
+              <h2 id="all-apps-title">All apps</h2>
+              <span id="all-apps-count"></span>
+            </div>
+            <div class="apps-list" id="apps-list" role="list"></div>
+          </section>
+
+          <div class="process-empty" id="apps-empty">
+            <div class="process-empty-title" id="apps-empty-title">Loading apps…</div>
+            <div class="process-empty-sub" id="apps-empty-sub">Reading Start Menu shortcuts on your PC.</div>
+          </div>
+        </div>
+
+        <p class="process-error" id="apps-error" role="alert" hidden></p>
       </main>
 
       <main class="process-view" id="process-view" role="tabpanel" aria-labelledby="m-tab-processes" hidden>

@@ -20,7 +20,9 @@ function Build-Helper($sourceName, $outputName, $extraArgs) {
 Build-Helper 'DisplayOff.cs' 'DisplayOff.exe' @('/target:winexe')
 Build-Helper 'ProcessHelper.cs' 'ProcessHelper.exe' @('/target:exe', '/r:System.Management.dll')
 Build-Helper 'InputHelper.cs' 'InputHelper.exe' @('/target:exe')
+Build-Helper 'AppHelper.cs' 'AppHelper.exe' @('/target:exe', '/r:System.Drawing.dll')
 
 & (Join-Path $root 'native\DisplayOff.exe') --check
 & (Join-Path $root 'native\ProcessHelper.exe') --check
 & (Join-Path $root 'native\InputHelper.exe') --check
+& (Join-Path $root 'native\AppHelper.exe') --check

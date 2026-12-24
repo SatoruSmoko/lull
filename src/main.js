@@ -18,6 +18,7 @@ const QRCode = require('qrcode');
 const { createRemoteControl } = require('./remote');
 const { createCloudAgent } = require('./cloud');
 const processManager = require('./processes');
+const { createAppManager } = require('./apps');
 const { createInputController } = require('./input');
 
 const APP_NAME = 'Lull';
@@ -32,6 +33,7 @@ let tray = null;
 let remoteControl = null;
 let remoteStartPromise = null;
 let cloudAgent = null;
+let appManager = null;
 let cloudQrCache = { text: null, dataUrl: null };
 let isQuitting = false;
 let execBlockerId = null;
@@ -516,6 +518,10 @@ function setupRemoteServer() {
       listProcesses: () => processManager.listProcesses(),
       processDetail: (pid) => processManager.getProcessDetail(pid),
       endProcess: (pid) => processManager.endProcess(pid),
+      listApps: () => appManager.listApps(),
+      listAppIcons: () => appManager.listAppIcons(),
+      openApp: (id) => appManager.openApp(id),
+      setAppPinned: (id, pinned) => appManager.setAppPinned(id, pinned),
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },
@@ -579,6 +585,12 @@ function setupCloudAgent() {
       listProcesses: async () => ({ data: await processManager.listProcesses() }),
       processDetail: async (payload) => ({ data: await processManager.getProcessDetail(payload.pid) }),
       endProcess: async (payload) => ({ data: await processManager.endProcess(payload.pid) }),
+      listApps: async () => ({ data: await appManager.listApps() }),
+      listAppIcons: async () => ({ data: await appManager.listAppIcons() }),
+      openApp: async (payload) => ({ data: await appManager.openApp(payload.id) }),
+      setAppPinned: async (payload) => ({
+        data: await appManager.setAppPinned(payload.id, payload.pinned),
+      }),
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },
@@ -723,6 +735,7 @@ function init() {
   Menu.setApplicationMenu(null);
 
   syncPowerRequests(true);
+  appManager = createAppManager({ dataDir: app.getPath('userData'), log: console });
 
   registerIpc();
   createWindow();

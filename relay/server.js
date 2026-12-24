@@ -7,7 +7,7 @@
  * remote over HTTPS and bridges it to the desktop Lull app on the PC, which
  * connects OUTBOUND via /agent/* endpoints. The desktop executes every
  * command locally (timers, display off/wake, power requests, processes,
- * mouse/keyboard input).
+ * desktop apps, mouse/keyboard input).
  */
 
 const crypto = require('node:crypto');
@@ -56,6 +56,8 @@ const ACTIONS = {
   '/api/show': 'show',
   '/api/processes/detail': 'processDetail',
   '/api/processes/end': 'endProcess',
+  '/api/apps/open': 'openApp',
+  '/api/apps/pin': 'setAppPinned',
   '/api/mouse': 'mouseInput',
   '/api/quit': 'quit',
 };
@@ -497,6 +499,28 @@ function createRelayServer({
       return;
     }
 
+    if (pathname === '/api/apps' || pathname === '/api/apps/icons') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      if (!isAgentOnline()) {
+        sendJson(res, 503, { ok: false, error: 'Lull on your PC is offline.' });
+        return;
+      }
+      const command = pathname === '/api/apps/icons' ? 'listAppIcons' : 'listApps';
+      const result = await enqueueCommand(command, {});
+      if (!result.ok) {
+        sendJson(res, result.status || 500, {
+          ok: false,
+          error: result.error || 'Could not list desktop apps on the PC.',
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, data: result.data !== undefined ? result.data : null });
+      return;
+    }
+
     const action = ACTIONS[pathname];
     if (!action) {
       sendJson(res, 404, { ok: false, error: 'Unknown API endpoint.' });
@@ -515,6 +539,7 @@ function createRelayServer({
 
     let payload = {};
     let isProcessAction = false;
+    let isAppAction = false;
     if (pathname === '/api/start') {
       const seconds = Number(body.value.seconds);
       if (!Number.isFinite(seconds) || seconds <= 0) {
@@ -537,6 +562,22 @@ function createRelayServer({
       }
       payload = { pid };
       isProcessAction = true;
+    } else if (pathname === '/api/apps/open' || pathname === '/api/apps/pin') {
+      const id = typeof body.value.id === 'string' ? body.value.id : '';
+      if (!/^[a-f0-9]{12}$/.test(id)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid app ID.' });
+        return;
+      }
+      if (pathname === '/api/apps/pin') {
+        if (typeof body.value.pinned !== 'boolean') {
+          sendJson(res, 400, { ok: false, error: 'pinned must be true or false.' });
+          return;
+        }
+        payload = { id, pinned: body.value.pinned };
+      } else {
+        payload = { id };
+      }
+      isAppAction = true;
     } else if (pathname === '/api/mouse') {
       payload = body.value;
     }
@@ -555,7 +596,7 @@ function createRelayServer({
       return;
     }
 
-    if (isProcessAction) {
+    if (isProcessAction || isAppAction) {
       sendJson(res, 200, { ok: true, data: result.data !== undefined ? result.data : null });
       return;
     }
