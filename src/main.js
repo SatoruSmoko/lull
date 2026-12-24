@@ -546,7 +546,8 @@ function loadCloudConfig() {
 
   try {
     const file = path.join(app.getPath('userData'), 'cloud.json');
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
     if (parsed && (typeof parsed.url === 'string' || typeof parsed.agentKey === 'string')) {
       return { url: String(parsed.url || '').trim(), agentKey: String(parsed.agentKey || '').trim() };
     }
