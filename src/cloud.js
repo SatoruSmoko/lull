@@ -250,13 +250,18 @@ function createCloudAgent({
         command.payload && typeof command.payload === 'object' && !Array.isArray(command.payload)
           ? command.payload
           : {};
-      await handler(payload);
-      await postResult(id, { ok: true, state: getState() });
+      const actionResult = await handler(payload);
+      const result = { ok: true, state: getState() };
+      if (actionResult && typeof actionResult === 'object' && actionResult.data !== undefined) {
+        result.data = actionResult.data;
+      }
+      await postResult(id, result);
     } catch (error) {
       try {
         await postResult(id, {
           ok: false,
           error: error && error.message ? error.message : 'The command failed on the PC.',
+          status: error && Number.isInteger(error.statusCode) ? error.statusCode : undefined,
         });
       } catch (postError) {
         markDisconnected(postError);

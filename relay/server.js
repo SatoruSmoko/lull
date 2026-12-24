@@ -22,6 +22,7 @@ const PAIR_CODE_LENGTH = 8;
 const PAIR_MAX_FAILURES = 10;
 const PAIR_WINDOW_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 4096;
+const MAX_AGENT_RESULT_BYTES = 2 * 1024 * 1024;
 const MAX_POLL_WAIT_MS = 25000;
 const DEFAULT_AGENT_ONLINE_MS = 45000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
@@ -52,6 +53,8 @@ const ACTIONS = {
   '/api/displays-off': 'displaysOff',
   '/api/wake': 'wake',
   '/api/show': 'show',
+  '/api/processes/detail': 'processDetail',
+  '/api/processes/end': 'endProcess',
   '/api/quit': 'quit',
 };
 
@@ -95,7 +98,7 @@ function sendText(res, status, text) {
   res.end(body);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve) => {
     const chunks = [];
     let size = 0;
@@ -111,7 +114,7 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       if (tooLarge) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         tooLarge = true;
         chunks.length = 0;
         return;
@@ -378,7 +381,7 @@ function createRelayServer({
         sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
         return;
       }
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, MAX_AGENT_RESULT_BYTES);
       if (!body.ok) {
         sendJson(res, body.status, { ok: false, error: body.error });
         return;
@@ -393,11 +396,14 @@ function createRelayServer({
 
       const entry = pending.get(id);
       if (entry) {
+        const status = Number(body.value.status);
         entry.resolve({
           ok: body.value.ok === true,
           state: nextState,
           error: typeof body.value.error === 'string' ? body.value.error : undefined,
           quitting: body.value.quitting === true,
+          data: body.value.data !== undefined ? body.value.data : undefined,
+          status: Number.isInteger(status) ? status : undefined,
         });
       }
       sendJson(res, 200, { ok: true });
@@ -468,6 +474,27 @@ function createRelayServer({
       return;
     }
 
+    if (pathname === '/api/processes') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      if (!isAgentOnline()) {
+        sendJson(res, 503, { ok: false, error: 'Lull on your PC is offline.' });
+        return;
+      }
+      const result = await enqueueCommand('listProcesses', {});
+      if (!result.ok) {
+        sendJson(res, result.status || 500, {
+          ok: false,
+          error: result.error || 'Could not list processes on the PC.',
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, data: result.data !== undefined ? result.data : null });
+      return;
+    }
+
     const action = ACTIONS[pathname];
     if (!action) {
       sendJson(res, 404, { ok: false, error: 'Unknown API endpoint.' });
@@ -485,6 +512,7 @@ function createRelayServer({
     }
 
     let payload = {};
+    let isProcessAction = false;
     if (pathname === '/api/start') {
       const seconds = Number(body.value.seconds);
       if (!Number.isFinite(seconds) || seconds <= 0) {
@@ -499,6 +527,14 @@ function createRelayServer({
         return;
       }
       payload = { seconds };
+    } else if (pathname === '/api/processes/detail' || pathname === '/api/processes/end') {
+      const pid = Number(body.value.pid);
+      if (!Number.isInteger(pid) || pid <= 0) {
+        sendJson(res, 400, { ok: false, error: 'Invalid process ID.' });
+        return;
+      }
+      payload = { pid };
+      isProcessAction = true;
     }
 
     if (!isAgentOnline()) {
@@ -512,6 +548,11 @@ function createRelayServer({
     const result = await enqueueCommand(action, payload);
     if (!result.ok) {
       sendJson(res, result.status || 500, { ok: false, error: result.error || 'The command failed on the PC.' });
+      return;
+    }
+
+    if (isProcessAction) {
+      sendJson(res, 200, { ok: true, data: result.data !== undefined ? result.data : null });
       return;
     }
 

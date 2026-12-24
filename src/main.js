@@ -18,6 +18,7 @@ const QRCode = require('qrcode');
 const { createFirefoxGuard } = require('./firefox');
 const { createRemoteControl } = require('./remote');
 const { createCloudAgent } = require('./cloud');
+const processManager = require('./processes');
 
 const APP_NAME = 'Lull';
 const MAX_SECONDS = 24 * 60 * 60;
@@ -525,6 +526,9 @@ function setupRemoteServer() {
         showWindow();
         return publicState();
       },
+      listProcesses: () => processManager.listProcesses(),
+      processDetail: (pid) => processManager.getProcessDetail(pid),
+      endProcess: (pid) => processManager.endProcess(pid),
       quit: () => quitApp(),
     },
   });
@@ -584,6 +588,9 @@ function setupCloudAgent() {
       displaysOff: () => turnDisplaysOff(),
       wake: () => wakeDisplays(),
       show: () => showWindow(),
+      listProcesses: async () => ({ data: await processManager.listProcesses() }),
+      processDetail: async (payload) => ({ data: await processManager.getProcessDetail(payload.pid) }),
+      endProcess: async (payload) => ({ data: await processManager.endProcess(payload.pid) }),
       quit: () => quitApp(),
     },
   });
@@ -673,6 +680,30 @@ function registerIpc() {
     if (typeof text !== 'string' || text.length > 4096) return false;
     clipboard.writeText(text);
     return true;
+  });
+
+  ipcMain.handle('processes:list', async () => {
+    try {
+      return { ok: true, data: await processManager.listProcesses() };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'Could not list processes.' };
+    }
+  });
+
+  ipcMain.handle('processes:detail', async (_event, pid) => {
+    try {
+      return { ok: true, data: await processManager.getProcessDetail(pid) };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'Could not load process details.' };
+    }
+  });
+
+  ipcMain.handle('processes:end', async (_event, pid) => {
+    try {
+      return { ok: true, data: await processManager.endProcess(pid) };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : 'Could not end the process.' };
+    }
   });
 
   ipcMain.on('window:minimize', () => {

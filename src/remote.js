@@ -345,6 +345,60 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
       return;
     }
 
+    if (pathname === '/api/processes') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      if (typeof actions.listProcesses !== 'function') {
+        sendJson(res, 500, { ok: false, error: 'Process manager is not available.' });
+        return;
+      }
+      try {
+        const data = await actions.listProcesses();
+        sendJson(res, 200, { ok: true, data });
+      } catch (error) {
+        sendJson(res, error.statusCode || 500, {
+          ok: false,
+          error: error.message || 'Could not list processes.',
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/processes/detail' || pathname === '/api/processes/end') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body.ok) {
+        sendJson(res, body.status, { ok: false, error: body.error });
+        return;
+      }
+      const pid = Number(body.value.pid);
+      if (!Number.isInteger(pid) || pid <= 0) {
+        sendJson(res, 400, { ok: false, error: 'Invalid process ID.' });
+        return;
+      }
+      const handler =
+        pathname === '/api/processes/detail' ? actions.processDetail : actions.endProcess;
+      if (typeof handler !== 'function') {
+        sendJson(res, 500, { ok: false, error: 'Process manager is not available.' });
+        return;
+      }
+      try {
+        const data = await handler(pid);
+        sendJson(res, 200, { ok: true, data });
+      } catch (error) {
+        sendJson(res, error.statusCode || 500, {
+          ok: false,
+          error: error.message || 'The process command failed.',
+        });
+      }
+      return;
+    }
+
     if (req.method !== 'POST') {
       sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
       return;

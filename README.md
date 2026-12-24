@@ -13,6 +13,7 @@ Think of it as a screen sleep timer, not a PC sleep timer. It also has a phone r
 - **Lull mode closes Firefox** — when the timer ends (or you choose **Turn displays off now**), Lull enters Lull mode: displays off, PC awake. As Lull mode starts, it immediately closes every running `firefox.exe` process (`taskkill /F /T /IM firefox.exe`), then keeps watching (checking every 15 seconds) and closes Firefox again if it is started while Lull mode is active. Firefox can hold display wake requests (for example while playing video), which stops monitors from sleeping. Starting a new timer, waking the displays, or quitting ends the watch.
 - **Pause / Resume / +5 min / Cancel** — while a timer is running or paused.
 - **Turn displays off now** — available in the timer view, in the finished state, in the tray menu, and on the phone remote.
+- **Processes tab** — switch from **Timer** to **Processes** in the title bar to see every running process with CPU, memory, threads, handles, session, start time and path. Search by name/PID/path, sort by memory/CPU/name, open a process for detailed info (parent, user, command line, description/company/version, working/private/virtual memory, priorities, window title and more) and **End process** after confirming. Core Windows processes and Lull itself are protected.
 - **Lives in the system tray** — closing the window (X) hides Lull to the tray; it keeps running and keeping the PC awake. The tray menu shows the countdown and lets you open, pause, resume, cancel, turn displays off, or **Quit Lull (allow sleep)**.
 - **Honest quit** — quitting Lull from the tray menu, the footer's Quit link, or the phone remote releases the power requests, so Windows goes back to its normal sleep settings.
 
@@ -34,6 +35,7 @@ From the phone you can use all the controls:
 - **Turn displays off now** / **Turn displays off again**.
 - **Wake displays** — including while Lull mode is active.
 - **Show on PC** — brings the Lull window up on the PC.
+- **Processes tab** — the same process list, search, sort, detailed info and **End process** controls as the desktop app (including over the Render relay). Protected Windows processes and Lull itself cannot be ended from here.
 - **Quit Lull** — asks for confirmation, then quits Lull on the PC (Windows may sleep again).
 
 ### Wake displays
@@ -130,6 +132,7 @@ py scripts/make_icons.py
 | `src/main.js` | Timer state machine, tray menu, window, power requests via Electron's `powerSaveBlocker`, phone remote wiring. |
 | `src/firefox.js` | Closes all running Firefox processes and watches for new ones while Lull mode is active so Firefox wake locks don't keep monitors on. |
 | `src/remote.js` | LAN HTTP server, pairing/token auth, rate limiting, QR code generation, static files, and the token-protected JSON API. |
+| `src/processes.js` | Wrapper around `ProcessHelper.exe`: cached process snapshots, details, PID validation, ending processes with protected-process rules. |
 | `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff. |
 | `relay/server.js` | Dependency-free Render relay: serves the phone web app, pairs phones, bridges commands/state to the desktop agent. |
 | `render.yaml` | Render Blueprint for the `lull-relay` web service. |
@@ -137,6 +140,7 @@ py scripts/make_icons.py
 | `src/preload.js` | Minimal `contextBridge` API exposed as `window.lull`. |
 | `src/renderer/` | Frameless desktop UI (countdown ring, presets, custom duration, controls, status, footer, Phone pairing panel). |
 | `native/DisplayOff.cs` | Tiny C# helper: no args turns every display off; `--wake` wakes displays; `--check` verifies it runs. |
+| `native/ProcessHelper.cs` | C# process helper (`list`, `detail`, `kill`): samples CPU over ~300 ms, reads .NET process metrics + WMI (command line, parent, owner), checks protected processes, and ends a process by PID. |
 | `assets/` | Generated moon-and-sparkle app/tray icons (`icon.ico`, `icon.png`, `tray.ico`, `tray.png`). |
 
 Power requests held while Lull runs:
@@ -162,6 +166,9 @@ Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/co
 | `POST /api/displays-off` | Enter Lull mode (turn displays off, close Firefox, start Firefox guard). |
 | `POST /api/wake` | Wake displays; exits Lull mode if active. |
 | `POST /api/show` | Bring the desktop window to the front. |
+| `GET /api/processes` | Process snapshot: per-process CPU %, CPU time, memory, threads, handles, session, start time, path and protected/Lull flags. |
+| `POST /api/processes/detail` `{pid}` | Full detail for one process (WMI command line, owner/user, parent, version info, virtual/peak/paged memory, priority, window title, etc.). |
+| `POST /api/processes/end` `{pid}` | End a process (403 for protected Windows processes and Lull itself). |
 | `POST /api/quit` | Quit Lull (allows Windows to sleep again). |
 
 ## Notes
@@ -169,4 +176,5 @@ Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/co
 - The native helper is intentionally dependency-free (compiled with the .NET Framework C# compiler that ships with Windows) and is resolved relative to the app, so the portable folder can live anywhere.
 - Electron's `sandbox`, `contextIsolation: true`, and a strict CSP are enabled in the desktop renderer and remote pages.
 - Timer state lives in the main process, so the timer keeps counting accurately while the window is hidden or the renderer is throttled.
+- Process details come from `native/ProcessHelper.exe` (compiled by `npm run build:helper`). CPU % is sampled over ~300 ms and normalised across logical processors like Task Manager. Ending processes owned by another user or an elevated process may fail with “Access is denied” unless Lull runs as administrator.
 - Lull makes no outbound network requests and sends no telemetry unless the optional cloud relay is configured; then it only talks to your configured Render URL.

@@ -31,6 +31,32 @@ const els = {
   btnStart: document.getElementById('btn-start'),
   presets: document.getElementById('presets'),
   btnPhone: document.getElementById('btn-phone'),
+  tabTimer: document.getElementById('tab-timer'),
+  tabProcesses: document.getElementById('tab-processes'),
+  timerView: document.getElementById('timer-view'),
+  processView: document.getElementById('process-view'),
+  processSearch: document.getElementById('process-search'),
+  processRefresh: document.getElementById('process-refresh'),
+  processSummary: document.getElementById('process-summary'),
+  processList: document.getElementById('process-list'),
+  processEmpty: document.getElementById('process-empty'),
+  processEmptyTitle: document.getElementById('process-empty-title'),
+  processEmptySub: document.getElementById('process-empty-sub'),
+  processError: document.getElementById('process-error'),
+  sortButtons: Array.from(document.querySelectorAll('.sort-btn')),
+  detailOverlay: document.getElementById('detail-overlay'),
+  detailTitle: document.getElementById('detail-title'),
+  detailSubtitle: document.getElementById('detail-subtitle'),
+  detailClose: document.getElementById('detail-close'),
+  detailBody: document.getElementById('detail-body'),
+  detailError: document.getElementById('detail-error'),
+  detailActions: document.getElementById('detail-actions'),
+  detailEnd: document.getElementById('detail-end'),
+  detailCloseBtn: document.getElementById('detail-close-btn'),
+  detailConfirm: document.getElementById('detail-confirm'),
+  detailConfirmText: document.getElementById('detail-confirm-text'),
+  detailConfirmNo: document.getElementById('detail-confirm-no'),
+  detailConfirmYes: document.getElementById('detail-confirm-yes'),
   remoteOverlay: document.getElementById('remote-overlay'),
   remoteClose: document.getElementById('remote-close'),
   remoteSubtitle: document.getElementById('remote-subtitle'),
@@ -59,6 +85,22 @@ let remoteInfo = null;
 let remoteCopyUrl = null;
 let remoteInfoRequest = 0;
 let copyResetTimer = null;
+
+const PROCESS_REFRESH_MS = 4000;
+
+let activeView = 'timer';
+let processList = [];
+let processMeta = null;
+let processSort = 'memory';
+let processQuery = '';
+let processListLoading = false;
+let processRequestSeq = 0;
+let processPollHandle = null;
+let selectedPid = null;
+let selectedProcess = null;
+let detailBusy = false;
+let toastTimer = null;
+let lastStateErrorSeen = null;
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -155,9 +197,14 @@ function render(state) {
   setText(els.activeLabel, paused ? 'Timer paused' : 'Timer running');
   setText(els.btnPause, paused ? 'Resume' : 'Pause');
 
-  // Error toast
-  els.toast.hidden = !state.error;
-  if (state.error) setText(els.toast, state.error);
+  if (state.error) {
+    if (state.error !== lastStateErrorSeen) {
+      lastStateErrorSeen = state.error;
+      showToast(state.error, 'error', 6500);
+    }
+  } else {
+    lastStateErrorSeen = null;
+  }
 
   document.title = running ? `Lull — ${formatClock(state.remainingMs)}` : 'Lull';
   els.btnExtend.disabled = false;
@@ -387,9 +434,16 @@ els.remoteOverlay.addEventListener('click', (event) => {
   if (event.target === els.remoteOverlay) closeRemotePanel();
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !els.remoteOverlay.hidden) {
+  if (event.key !== 'Escape') return;
+  if (!els.remoteOverlay.hidden) {
     event.preventDefault();
     closeRemotePanel();
+    return;
+  }
+  if (!els.detailOverlay.hidden) {
+    event.preventDefault();
+    if (!els.detailConfirm.hidden) hideDetailConfirm();
+    else closeProcessDetail();
   }
 });
 
@@ -408,10 +462,531 @@ els.btnCopyLink.addEventListener('click', async () => {
   }
 });
 
-function showUnexpectedError(error) {
+function showToast(message, kind = 'info', duration = 3600) {
+  if (toastTimer) clearTimeout(toastTimer);
+  els.toast.classList.toggle('is-error', kind === 'error');
+  els.toast.classList.toggle('is-success', kind === 'success');
+  els.toast.textContent = message;
   els.toast.hidden = false;
-  els.toast.textContent = `Something went wrong: ${error && error.message ? error.message : 'unknown error'}`;
+  toastTimer = setTimeout(() => {
+    els.toast.hidden = true;
+  }, duration);
 }
+
+function showUnexpectedError(error) {
+  showToast(`Something went wrong: ${error && error.message ? error.message : 'unknown error'}`, 'error', 5000);
+}
+
+// ---------------------------------------------------------------------------
+// Views: Timer / Processes
+// ---------------------------------------------------------------------------
+
+function setActiveView(view) {
+  if (view !== 'timer' && view !== 'processes') return;
+  activeView = view;
+  const isProcesses = view === 'processes';
+
+  els.timerView.hidden = isProcesses;
+  els.processView.hidden = !isProcesses;
+  els.tabTimer.classList.toggle('is-active', !isProcesses);
+  els.tabProcesses.classList.toggle('is-active', isProcesses);
+  els.tabTimer.setAttribute('aria-selected', String(!isProcesses));
+  els.tabProcesses.setAttribute('aria-selected', String(isProcesses));
+
+  if (isProcesses) {
+    refreshProcesses({ silent: processList.length > 0 });
+    scheduleProcessPolling();
+  } else {
+    stopProcessPolling();
+  }
+}
+
+function stopProcessPolling() {
+  if (processPollHandle) {
+    clearInterval(processPollHandle);
+    processPollHandle = null;
+  }
+}
+
+function scheduleProcessPolling() {
+  stopProcessPolling();
+  processPollHandle = setInterval(() => {
+    if (activeView !== 'processes' || document.hidden || !els.detailOverlay.hidden) return;
+    refreshProcesses({ silent: true });
+  }, PROCESS_REFRESH_MS);
+}
+
+els.tabTimer.addEventListener('click', () => setActiveView('timer'));
+els.tabProcesses.addEventListener('click', () => setActiveView('processes'));
+
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return '0 MB';
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
+  if (value >= 1024 ** 2) {
+    const mb = value / 1024 ** 2;
+    return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
+  }
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+  return `${value} B`;
+}
+
+function formatCpu(value) {
+  const n = Math.max(0, Number(value) || 0);
+  return `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`;
+}
+
+function formatCpuTime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (v) => String(v).padStart(2, '0');
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(secs)}` : `${minutes}:${pad(secs)}`;
+}
+
+function formatDateTime(iso) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso);
+  return date.toLocaleString([], {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function renderProcessList() {
+  const total = processList.length;
+  const query = processQuery.trim().toLowerCase();
+
+  const filtered = processList.filter((p) => {
+    if (!query) return true;
+    const haystack = `${p.name || ''} ${p.pid} ${p.path || ''} ${p.protectedReason || ''}`.toLowerCase();
+    return haystack.includes(query);
+  });
+
+  const sorted = filtered.slice().sort((a, b) => {
+    if (processSort === 'cpu') {
+      return (Number(b.cpuPercent) || 0) - (Number(a.cpuPercent) || 0) || (Number(b.memoryBytes) || 0) - (Number(a.memoryBytes) || 0);
+    }
+    if (processSort === 'name') {
+      return String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }) || a.pid - b.pid;
+    }
+    return (Number(b.memoryBytes) || 0) - (Number(a.memoryBytes) || 0) || String(a.name || '').localeCompare(String(b.name || ''));
+  });
+
+  const fragment = document.createDocumentFragment();
+  for (const p of sorted) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'process-row';
+    row.dataset.pid = String(p.pid);
+
+    const main = document.createElement('span');
+    main.className = 'process-main';
+
+    const nameLine = document.createElement('span');
+    nameLine.className = 'process-name-line';
+
+    const name = document.createElement('span');
+    name.className = 'process-name';
+    name.textContent = p.name || 'unknown';
+    nameLine.append(name);
+
+    const pid = document.createElement('span');
+    pid.className = 'process-pid';
+    pid.textContent = `PID ${p.pid}`;
+    nameLine.append(pid);
+
+    if (p.isLull) {
+      const tag = document.createElement('span');
+      tag.className = 'process-tag tag-lull';
+      tag.textContent = 'Lull';
+      nameLine.append(tag);
+    } else if (p.protected) {
+      const tag = document.createElement('span');
+      tag.className = 'process-tag tag-protected';
+      tag.textContent = 'Protected';
+      tag.title = p.protectedReason || 'Protected process';
+      nameLine.append(tag);
+    }
+
+    main.append(nameLine);
+
+    const sub = document.createElement('span');
+    sub.className = 'process-sub';
+    sub.textContent = p.path || (p.protected ? p.protectedReason || 'Protected process' : 'System process');
+    main.append(sub);
+
+    const stats = document.createElement('span');
+    stats.className = 'process-stats';
+
+    const mem = document.createElement('span');
+    mem.className = 'process-mem';
+    mem.textContent = formatBytes(p.memoryBytes);
+
+    const cpu = document.createElement('span');
+    const cpuValue = Number(p.cpuPercent) || 0;
+    cpu.className = `process-cpu${cpuValue >= 1 ? ' is-hot' : ''}`;
+    cpu.textContent = `CPU ${formatCpu(cpuValue)}`;
+
+    stats.append(mem, cpu);
+    row.append(main, stats);
+    row.addEventListener('click', () => openProcessDetail(p.pid));
+    fragment.append(row);
+  }
+
+  const previousScroll = els.processList.scrollTop;
+  els.processList.replaceChildren(fragment);
+  els.processList.scrollTop = previousScroll;
+
+  const hasVisible = sorted.length > 0;
+  els.processEmpty.hidden = hasVisible;
+  if (!hasVisible) {
+    els.processEmptyTitle.textContent = total > 0 ? 'No matching processes' : 'No processes found';
+    els.processEmptySub.textContent = total > 0 ? 'Try a different search or PID.' : 'The process list came back empty.';
+  }
+
+  if (!processMeta) {
+    els.processSummary.textContent = 'Loading processes…';
+  } else if (query) {
+    els.processSummary.textContent = `${filtered.length} of ${total} processes`;
+  } else {
+    els.processSummary.textContent = `${total} processes · ${processMeta.logicalProcessors} logical CPUs`;
+  }
+  els.processSummary.title = processMeta ? `Updated ${new Date(processMeta.sampledAt).toLocaleTimeString()}` : '';
+}
+
+async function refreshProcesses({ silent = false } = {}) {
+  if (processListLoading) return;
+  processListLoading = true;
+  const seq = ++processRequestSeq;
+
+  if (!silent || processList.length === 0) {
+    els.processSummary.textContent = 'Loading processes…';
+    if (processList.length === 0) els.processEmpty.hidden = true;
+  }
+  els.processRefresh.classList.add('is-spinning');
+
+  try {
+    const result = await api.listProcesses();
+    if (seq !== processRequestSeq) return;
+
+    if (!result || !result.ok) {
+      els.processError.textContent = (result && result.error) || 'Could not list processes.';
+      els.processError.hidden = false;
+      els.processSummary.textContent = processList.length > 0 ? 'Refresh failed' : 'Couldn’t load processes';
+      return;
+    }
+
+    processList = Array.isArray(result.data.processes) ? result.data.processes : [];
+    processMeta = result.data;
+    els.processError.hidden = true;
+    renderProcessList();
+  } catch (error) {
+    if (seq !== processRequestSeq) return;
+    els.processError.textContent = `Could not list processes: ${error && error.message ? error.message : 'unknown error'}`;
+    els.processError.hidden = false;
+  } finally {
+    if (seq === processRequestSeq) {
+      processListLoading = false;
+      els.processRefresh.classList.remove('is-spinning');
+    }
+  }
+}
+
+els.processSearch.addEventListener('input', () => {
+  processQuery = els.processSearch.value || '';
+  renderProcessList();
+});
+
+els.processRefresh.addEventListener('click', () => {
+  refreshProcesses({ silent: processList.length > 0 });
+});
+
+els.sortButtons.forEach((button) => {
+  button.addEventListener('click', () => {
+    const sort = button.dataset.sort;
+    if (!sort) return;
+    processSort = sort;
+    els.sortButtons.forEach((b) => b.classList.toggle('is-active', b === button));
+    renderProcessList();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Process details + ending a process
+// ---------------------------------------------------------------------------
+
+function showDetailError(message) {
+  els.detailError.textContent = message;
+  els.detailError.hidden = false;
+}
+
+function clearDetailError() {
+  els.detailError.hidden = true;
+  els.detailError.textContent = '';
+}
+
+function hideDetailConfirm() {
+  els.detailConfirm.hidden = true;
+  els.detailActions.hidden = false;
+  if (selectedProcess) {
+    els.detailEnd.disabled = Boolean(selectedProcess.protected) || detailBusy;
+  }
+}
+
+function closeProcessDetail() {
+  if (els.detailOverlay.hidden) return;
+  selectedPid = null;
+  selectedProcess = null;
+  detailBusy = false;
+  els.detailOverlay.hidden = true;
+  els.detailActions.hidden = false;
+  els.detailConfirm.hidden = true;
+  els.detailError.hidden = true;
+  els.detailEnd.classList.remove('is-busy');
+  if (activeView === 'processes') {
+    refreshProcesses({ silent: processList.length > 0 });
+  }
+  if (activeView === 'processes') els.tabProcesses.focus();
+}
+
+function makeDetailRow(label, value, options = {}) {
+  const row = document.createElement('div');
+  row.className = 'detail-row';
+
+  const labelEl = document.createElement('div');
+  labelEl.className = 'detail-label';
+  labelEl.textContent = label;
+
+  const valueEl = document.createElement('div');
+  valueEl.className = 'detail-value';
+  if (options.mono) valueEl.classList.add('mono');
+
+  const hasValue = value !== null && value !== undefined && String(value).trim() !== '';
+  if (hasValue) {
+    valueEl.textContent = String(value);
+  } else {
+    valueEl.classList.add('muted');
+    valueEl.textContent = options.missing || '—';
+  }
+
+  row.append(labelEl, valueEl);
+  return row;
+}
+
+function makeDetailSection(title, rows) {
+  const section = document.createElement('section');
+  section.className = 'detail-section';
+
+  const heading = document.createElement('h3');
+  heading.className = 'detail-section-title';
+  heading.textContent = title;
+
+  const card = document.createElement('div');
+  card.className = 'detail-card';
+  rows.forEach((row) => card.append(row));
+
+  section.append(heading, card);
+  return section;
+}
+
+function renderProcessDetail(processInfo) {
+  els.detailTitle.textContent = processInfo.name || 'Process';
+  const subtitleBits = [`PID ${processInfo.pid}`];
+  if (processInfo.user) subtitleBits.push(processInfo.user);
+  els.detailSubtitle.textContent = subtitleBits.join(' · ');
+
+  const fragment = document.createDocumentFragment();
+
+  const badges = document.createElement('div');
+  badges.className = 'detail-badges';
+  if (processInfo.isLull) {
+    const badge = document.createElement('span');
+    badge.className = 'detail-badge badge-lull';
+    badge.textContent = 'Lull process';
+    badges.append(badge);
+  }
+  if (processInfo.protected) {
+    const badge = document.createElement('span');
+    badge.className = 'detail-badge badge-protected';
+    badge.textContent = 'Protected';
+    badge.title = processInfo.protectedReason || 'Protected process';
+    badges.append(badge);
+  }
+  if (processInfo.responding === false) {
+    const badge = document.createElement('span');
+    badge.className = 'detail-badge badge-warn';
+    badge.textContent = 'Not responding';
+    badges.append(badge);
+  }
+  if (badges.children.length > 0) fragment.append(badges);
+
+  if (processInfo.protected) {
+    const note = document.createElement('p');
+    note.className = 'detail-note';
+    note.textContent = processInfo.protectedReason || 'This process is protected and cannot be ended here.';
+    fragment.append(note);
+  }
+
+  const overviewRows = [
+    makeDetailRow(
+      'Parent process',
+      processInfo.parentPid !== null && processInfo.parentPid !== undefined
+        ? `${processInfo.parentName || 'Unknown'} (PID ${processInfo.parentPid})`
+        : null,
+    ),
+    makeDetailRow('User', processInfo.user),
+    makeDetailRow('Session', processInfo.sessionId !== null && processInfo.sessionId !== undefined ? String(processInfo.sessionId) : null),
+    makeDetailRow('Started', formatDateTime(processInfo.startTime)),
+    makeDetailRow('Path', processInfo.path, { mono: true }),
+    makeDetailRow('Command line', processInfo.commandLine, {
+      mono: true,
+      missing: 'Not available (may require administrator access)',
+    }),
+    makeDetailRow('Description', processInfo.description),
+    makeDetailRow('Company', processInfo.companyName),
+    makeDetailRow('Product', processInfo.productName),
+    makeDetailRow('File version', processInfo.fileVersion),
+  ];
+
+  const resourceRows = [
+    makeDetailRow('CPU', formatCpu(processInfo.cpuPercent)),
+    makeDetailRow('CPU time', formatCpuTime(processInfo.cpuSeconds)),
+    makeDetailRow('Working set', formatBytes(processInfo.memoryBytes)),
+    makeDetailRow('Private memory', formatBytes(processInfo.privateBytes)),
+    makeDetailRow('Virtual memory', formatBytes(processInfo.virtualBytes)),
+    makeDetailRow('Peak working set', formatBytes(processInfo.peakWorkingSetBytes)),
+    makeDetailRow('Paged memory', formatBytes(processInfo.pagedMemoryBytes)),
+    makeDetailRow('Threads', processInfo.threads !== null && processInfo.threads !== undefined ? String(processInfo.threads) : null),
+    makeDetailRow('Handles', processInfo.handles !== null && processInfo.handles !== undefined ? String(processInfo.handles) : null),
+    makeDetailRow(
+      'Priority',
+      processInfo.priority
+        ? `${processInfo.priority}${processInfo.basePriority !== null && processInfo.basePriority !== undefined ? ` (base ${processInfo.basePriority})` : ''}`
+        : null,
+    ),
+  ];
+  if (processInfo.mainWindowTitle) {
+    resourceRows.push(makeDetailRow('Window title', processInfo.mainWindowTitle));
+  }
+  if (processInfo.responding !== null && processInfo.responding !== undefined) {
+    resourceRows.push(makeDetailRow('Responding', processInfo.responding ? 'Yes' : 'No'));
+  }
+
+  fragment.append(makeDetailSection('Overview', overviewRows), makeDetailSection('Resource usage', resourceRows));
+  els.detailBody.replaceChildren(fragment);
+
+  els.detailActions.hidden = false;
+  els.detailConfirm.hidden = true;
+  els.detailEnd.disabled = Boolean(processInfo.protected);
+  els.detailEnd.textContent = processInfo.protected ? "Can't end process" : 'End process';
+  els.detailEnd.title = processInfo.protected ? processInfo.protectedReason || 'Protected process' : '';
+}
+
+async function openProcessDetail(pid) {
+  selectedPid = pid;
+  selectedProcess = null;
+  detailBusy = false;
+  clearDetailError();
+
+  els.detailOverlay.hidden = false;
+  els.detailTitle.textContent = 'Process';
+  els.detailSubtitle.textContent = `PID ${pid}`;
+  els.detailActions.hidden = false;
+  els.detailConfirm.hidden = true;
+  els.detailEnd.disabled = true;
+  els.detailEnd.textContent = 'End process';
+  els.detailEnd.title = '';
+
+  const loading = document.createElement('div');
+  loading.className = 'detail-loading';
+  loading.textContent = 'Loading process details…';
+  els.detailBody.replaceChildren(loading);
+
+  els.detailClose.focus();
+
+  try {
+    const result = await api.getProcessDetail(pid);
+    if (selectedPid !== pid || els.detailOverlay.hidden) return;
+    if (!result || !result.ok) {
+      const message = document.createElement('div');
+      message.className = 'detail-message';
+      message.textContent = (result && result.error) || 'Could not load process details.';
+      els.detailBody.replaceChildren(message);
+      els.detailSubtitle.textContent = `PID ${pid} · unavailable`;
+      return;
+    }
+    selectedProcess = result.data;
+    renderProcessDetail(result.data);
+  } catch (error) {
+    if (selectedPid !== pid || els.detailOverlay.hidden) return;
+    const message = document.createElement('div');
+    message.className = 'detail-message';
+    message.textContent = `Could not load process details: ${error && error.message ? error.message : 'unknown error'}`;
+    els.detailBody.replaceChildren(message);
+  }
+}
+
+async function endSelectedProcess() {
+  if (!selectedProcess || detailBusy) return;
+  const { pid, name } = selectedProcess;
+  detailBusy = true;
+  clearDetailError();
+  els.detailConfirmYes.disabled = true;
+  els.detailConfirmNo.disabled = true;
+  els.detailConfirmYes.textContent = 'Ending…';
+
+  let failed = false;
+  try {
+    const result = await api.endProcess(pid);
+    if (selectedPid !== pid || els.detailOverlay.hidden) return;
+    if (!result || !result.ok) {
+      failed = true;
+      showDetailError((result && result.error) || 'Could not end the process.');
+      return;
+    }
+    closeProcessDetail();
+    showToast(`Ended ${name || 'process'} (PID ${pid}).`, 'success');
+  } catch (error) {
+    failed = true;
+    showDetailError(`Could not end the process: ${error && error.message ? error.message : 'unknown error'}`);
+  } finally {
+    detailBusy = false;
+    els.detailConfirmYes.disabled = false;
+    els.detailConfirmNo.disabled = false;
+    els.detailConfirmYes.textContent = 'End process';
+    if (failed) {
+      els.detailConfirm.hidden = true;
+      els.detailActions.hidden = false;
+      els.detailEnd.disabled = Boolean(selectedProcess && selectedProcess.protected);
+    }
+  }
+}
+
+els.detailClose.addEventListener('click', closeProcessDetail);
+els.detailCloseBtn.addEventListener('click', closeProcessDetail);
+els.detailOverlay.addEventListener('click', (event) => {
+  if (event.target === els.detailOverlay) closeProcessDetail();
+});
+
+els.detailEnd.addEventListener('click', () => {
+  if (!selectedProcess || selectedProcess.protected || detailBusy) return;
+  clearDetailError();
+  els.detailConfirmText.textContent = `End ${selectedProcess.name || 'this process'} (PID ${selectedProcess.pid})? Unsaved work in this process may be lost.`;
+  els.detailActions.hidden = true;
+  els.detailConfirm.hidden = false;
+  els.detailConfirmNo.focus();
+});
+
+els.detailConfirmNo.addEventListener('click', hideDetailConfirm);
+
+els.detailConfirmYes.addEventListener('click', endSelectedProcess);
 
 // ---------------------------------------------------------------------------
 // Startup and state sync
@@ -427,6 +1002,10 @@ api
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     api.getState().then(render).catch(showUnexpectedError);
+    if (activeView === 'processes') {
+      refreshProcesses({ silent: processList.length > 0 });
+      scheduleProcessPolling();
+    }
   }
 });
 

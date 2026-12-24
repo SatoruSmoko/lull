@@ -6,13 +6,19 @@ if (-not (Test-Path $csc)) {
     throw "Could not find the .NET Framework C# compiler at $csc"
 }
 
-$source = Join-Path $root 'native\DisplayOff.cs'
-$output = Join-Path $root 'native\DisplayOff.exe'
-
-& $csc /nologo /optimize+ /target:winexe /platform:anycpu /out:$output $source
-if ($LASTEXITCODE -ne 0) {
-    throw "csc failed with exit code $LASTEXITCODE"
+function Build-Helper($sourceName, $outputName, $extraArgs) {
+    $source = Join-Path $root "native\$sourceName"
+    $output = Join-Path $root "native\$outputName"
+    $arguments = @('/nologo', '/optimize+', '/platform:anycpu', "/out:$output") + $extraArgs + @($source)
+    & $csc @arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "csc failed for $sourceName with exit code $LASTEXITCODE"
+    }
+    Write-Host "Built $output"
 }
 
-Write-Host "Built $output"
-& $output --check
+Build-Helper 'DisplayOff.cs' 'DisplayOff.exe' @('/target:winexe')
+Build-Helper 'ProcessHelper.cs' 'ProcessHelper.exe' @('/target:exe', '/r:System.Management.dll')
+
+& (Join-Path $root 'native\DisplayOff.exe') --check
+& (Join-Path $root 'native\ProcessHelper.exe') --check

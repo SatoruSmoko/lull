@@ -69,7 +69,30 @@
         </div>
       </header>
 
-      <main class="content">
+      <nav class="view-switch" role="tablist" aria-label="Lull views">
+        <button
+          id="m-tab-timer"
+          class="view-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="timer-view"
+        >
+          Timer
+        </button>
+        <button
+          id="m-tab-processes"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="process-view"
+        >
+          Processes
+        </button>
+      </nav>
+
+      <main class="content" id="timer-view" role="tabpanel" aria-labelledby="m-tab-timer">
         <div class="status-row" aria-label="Status">
           <span class="chip chip-awake">
             <span class="pulse-dot" aria-hidden="true"></span>
@@ -191,6 +214,83 @@
           <button class="utility utility-danger" id="btn-quit" type="button">Quit Lull</button>
         </footer>
       </main>
+
+      <main class="process-view" id="process-view" role="tabpanel" aria-labelledby="m-tab-processes" hidden>
+        <div class="process-toolbar">
+          <label class="process-search">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.4" />
+              <path d="M10.4 10.4L14 14" />
+            </svg>
+            <input
+              id="process-search"
+              type="search"
+              placeholder="Search name, PID, or path…"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Search processes"
+            />
+          </label>
+          <button class="icon-btn" id="process-refresh" type="button" title="Refresh processes" aria-label="Refresh processes">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M13.2 6.7A5.4 5.4 0 1 0 13.4 9" />
+              <path d="M13.4 3.2v3.7H9.7" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="process-meta">
+          <span id="process-summary">Loading processes…</span>
+          <div class="sort-group" role="group" aria-label="Sort processes">
+            <button class="sort-btn is-active" type="button" data-sort="memory">Memory</button>
+            <button class="sort-btn" type="button" data-sort="cpu">CPU</button>
+            <button class="sort-btn" type="button" data-sort="name">Name</button>
+          </div>
+        </div>
+
+        <div class="process-list-wrap">
+          <div class="process-list" id="process-list" aria-label="Running processes"></div>
+          <div class="process-empty" id="process-empty" hidden>
+            <div class="process-empty-title" id="process-empty-title">No matching processes</div>
+            <div class="process-empty-sub" id="process-empty-sub">Try a different search.</div>
+          </div>
+        </div>
+
+        <p class="process-error" id="process-error" role="alert" hidden></p>
+      </main>
+    </div>
+
+    <div class="detail-overlay" id="detail-overlay" hidden>
+      <section class="detail-sheet" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="detail-title">Process</h2>
+            <p id="detail-subtitle">—</p>
+          </div>
+          <button class="detail-close" id="detail-close" type="button" aria-label="Close process details" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="detail-body" id="detail-body"></div>
+
+        <footer class="detail-foot">
+          <p class="detail-error" id="detail-error" role="alert" hidden></p>
+          <div class="detail-actions" id="detail-actions">
+            <button class="btn btn-ghost" id="detail-close-btn" type="button">Close</button>
+            <button class="btn btn-danger-solid" id="detail-end" type="button" disabled>End process</button>
+          </div>
+          <div class="detail-confirm" id="detail-confirm" hidden>
+            <p id="detail-confirm-text">End this process?</p>
+            <div class="detail-confirm-actions">
+              <button class="btn btn-ghost" id="detail-confirm-no" type="button">Cancel</button>
+              <button class="btn btn-danger-solid" id="detail-confirm-yes" type="button">End process</button>
+            </div>
+          </div>
+        </footer>
+      </section>
     </div>
 
     <section id="quit-view" class="pair-view" hidden>
