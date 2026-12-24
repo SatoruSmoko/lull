@@ -175,7 +175,7 @@ function captionFor(state) {
     case 'paused':
       return 'Paused. Your PC stays awake while the displays follow their normal timeout.';
     case 'off':
-      return 'Lull mode: displays are off, your PC stays awake, and Firefox is closed if it starts.';
+      return 'Lull mode: displays are off and your PC stays awake.';
     default:
       return 'Pick a duration and Lull will turn your displays off when the timer ends.';
   }

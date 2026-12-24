@@ -10,7 +10,7 @@ Think of it as a screen sleep timer, not a PC sleep timer. It also has a phone r
 - **Keeps the PC awake** — while Lull is open, it holds a Windows execution power request so Windows will not automatically sleep from inactivity. Your local servers keep serving even after the displays go dark.
 - **Keeps displays on during the countdown** — while a timer is running, Lull also holds a display power request so the monitors stay on until the timer actually ends.
 - **Turns monitors off at zero and enters Lull mode** — releases the display request, asks Windows to power down the monitors (`WM_SYSCOMMAND` / `SC_MONITORPOWER`), and keeps the execution request held.
-- **Lull mode closes Firefox** — when the timer ends (or you choose **Turn displays off now**), Lull enters Lull mode: displays off, PC awake. As Lull mode starts, it immediately closes every running `firefox.exe` process (`taskkill /F /T /IM firefox.exe`), then keeps watching (checking every 15 seconds) and closes Firefox again if it is started while Lull mode is active. Firefox can hold display wake requests (for example while playing video), which stops monitors from sleeping. Starting a new timer, waking the displays, or quitting ends the watch.
+- **Lull mode** — when the timer ends (or you choose **Turn displays off now**), Lull enters Lull mode: displays off, PC awake. Running apps are left alone.
 - **Pause / Resume / +5 min / Cancel** — while a timer is running or paused.
 - **Turn displays off now** — available in the timer view, in the finished state, in the tray menu, and on the phone remote.
 - **Processes tab** — switch from **Timer** to **Processes** in the title bar to see every running process with CPU, memory, threads, handles, session, start time and path. Search by name/PID/path, sort by memory/CPU/name, open a process for detailed info (parent, user, command line, description/company/version, working/private/virtual memory, priorities, window title and more) and **End process** after confirming. Core Windows processes and Lull itself are protected.
@@ -42,7 +42,7 @@ From the phone you can use all the controls:
 
 `native/DisplayOff.exe --wake` sends a legacy monitor-on message and then nudges the mouse pointer 1 pixel right and back with `SendInput`, which makes Windows wake the monitors. The cursor ends up where it started.
 
-- Tapping **Wake displays** on the phone while Lull mode is active wakes the monitors and leaves Lull mode (back to idle: PC still awake, no timer, Firefox guard stopped).
+- Tapping **Wake displays** on the phone while Lull mode is active wakes the monitors and leaves Lull mode (back to idle: PC still awake, no timer).
 - The **Wake displays** link in the phone footer works in any state — for example if Windows turned the monitors off on its own while Lull was idle. Outside Lull mode it does not change the timer state.
 
 This wakes **displays**, not the PC from a full system sleep. System wake (a Task Scheduler wake timer or a waitable-timer/device wake source) is not implemented.
@@ -58,7 +58,7 @@ This wakes **displays**, not the PC from a full system sleep. System wake (a Tas
 
 ## Cloud relay (Render) — access from anywhere
 
-Lull itself cannot run on a Render server: turning off monitors, keeping the PC awake and closing Firefox only work on the Windows desktop. What runs on Render is a small, dependency-free **relay** (`relay/server.js`) that serves the same phone web app over HTTPS and bridges it to the desktop Lull app, which connects outbound.
+Lull itself cannot run on a Render server: turning off monitors and keeping the PC awake only work on the Windows desktop. What runs on Render is a small, dependency-free **relay** (`relay/server.js`) that serves the same phone web app over HTTPS and bridges it to the desktop Lull app, which connects outbound.
 
 ```
 Phone (anywhere) ──HTTPS──▶ lull-relay on Render ◀──outbound HTTPS long-poll── Lull desktop on the PC
@@ -130,7 +130,6 @@ py scripts/make_icons.py
 | Piece | Role |
 | --- | --- |
 | `src/main.js` | Timer state machine, tray menu, window, power requests via Electron's `powerSaveBlocker`, phone remote wiring. |
-| `src/firefox.js` | Closes all running Firefox processes and watches for new ones while Lull mode is active so Firefox wake locks don't keep monitors on. |
 | `src/remote.js` | LAN HTTP server, pairing/token auth, rate limiting, QR code generation, static files, and the token-protected JSON API. |
 | `src/processes.js` | Wrapper around `ProcessHelper.exe`: cached process snapshots, details, PID validation, ending processes with protected-process rules. |
 | `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff. |
@@ -163,7 +162,7 @@ Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/co
 | `POST /api/start` `{seconds}` | Start a timer. |
 | `POST /api/pause`, `/api/resume`, `/api/cancel` | Timer controls. |
 | `POST /api/extend` `{seconds}` | Extend the current timer (default 300 seconds). |
-| `POST /api/displays-off` | Enter Lull mode (turn displays off, close Firefox, start Firefox guard). |
+| `POST /api/displays-off` | Enter Lull mode (turn displays off, keep PC awake). |
 | `POST /api/wake` | Wake displays; exits Lull mode if active. |
 | `POST /api/show` | Bring the desktop window to the front. |
 | `GET /api/processes` | Process snapshot: per-process CPU %, CPU time, memory, threads, handles, session, start time, path and protected/Lull flags. |

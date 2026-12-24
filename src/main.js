@@ -15,7 +15,6 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const QRCode = require('qrcode');
-const { createFirefoxGuard } = require('./firefox');
 const { createRemoteControl } = require('./remote');
 const { createCloudAgent } = require('./cloud');
 const processManager = require('./processes');
@@ -52,12 +51,6 @@ const state = {
   endAt: null,
   error: null,
 };
-
-// In Lull mode (state.mode === 'off') Firefox is closed on sight so its wake
-// requests can't fight the sleep timer.
-const firefoxGuard = createFirefoxGuard({
-  isActive: () => state.mode === 'off',
-});
 
 // ---------------------------------------------------------------------------
 // Power management
@@ -187,7 +180,6 @@ function startTimer(inputSeconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) return publicState();
 
   displayOffToken += 1;
-  firefoxGuard.stop();
   const ms = Math.min(Math.round(seconds * 1000), MAX_SECONDS * 1000);
   stopTicking();
 
@@ -244,7 +236,6 @@ function resumeTimer() {
 
 function cancelTimer() {
   displayOffToken += 1;
-  firefoxGuard.stop();
   stopTicking();
 
   state.mode = 'idle';
@@ -295,15 +286,10 @@ function turnDisplaysOff() {
   syncPowerRequests();
   publish();
 
-  // Entering Lull mode: close Firefox now and keep it closed while Lull mode
-  // stays active.
-  firefoxGuard.start();
-
   runDisplayHelper([], 'turn off the displays').then((errorMessage) => {
     if (errorMessage && token === displayOffToken && state.mode === 'off') {
       state.mode = 'idle';
       state.error = errorMessage;
-      firefoxGuard.stop();
       publish();
     }
   });
@@ -311,7 +297,7 @@ function turnDisplaysOff() {
 
 /**
  * Wake the monitors. In Lull mode this wakes the displays and leaves Lull
- * mode (back to idle: PC still awake, no timer, Firefox guard stopped). In
+ * mode (back to idle: PC still awake, no timer). In
  * other modes it simply nudges the monitors back on without changing state.
  */
 async function wakeDisplays() {
@@ -339,7 +325,6 @@ async function wakeDisplays() {
       state.remainingMs = 0;
       state.endAt = null;
       state.error = null;
-      firefoxGuard.stop();
       syncPowerRequests();
       publish();
     }
@@ -758,7 +743,6 @@ if (!app.requestSingleInstanceLock()) {
 app.on('before-quit', () => {
   isQuitting = true;
   stopTicking();
-  firefoxGuard.stop();
   if (remoteControl) remoteControl.stop();
   if (cloudAgent) cloudAgent.stop();
 });

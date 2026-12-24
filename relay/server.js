@@ -6,7 +6,7 @@
  * This process has no Windows powers of its own. It serves the phone web
  * remote over HTTPS and bridges it to the desktop Lull app on the PC, which
  * connects OUTBOUND via /agent/* endpoints. The desktop executes every
- * command locally (timers, display off/wake, Firefox guard, power requests).
+ * command locally (timers, display off/wake, power requests).
  */
 
 const crypto = require('node:crypto');
