@@ -395,6 +395,27 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
       return;
     }
 
+    if (pathname === '/api/desktop/screenshot') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      if (typeof actions.captureDesktop !== 'function') {
+        sendJson(res, 500, { ok: false, error: 'Desktop preview is not available.' });
+        return;
+      }
+      try {
+        const data = await actions.captureDesktop();
+        sendJson(res, 200, { ok: true, data });
+      } catch (error) {
+        sendJson(res, error && Number.isInteger(error.statusCode) ? error.statusCode : 500, {
+          ok: false,
+          error: error && error.message ? error.message : 'Could not capture the desktop.',
+        });
+      }
+      return;
+    }
+
     if (pathname === '/api/apps/open' || pathname === '/api/apps/pin') {
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'Method not allowed.' });

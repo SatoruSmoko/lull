@@ -15,7 +15,7 @@ Think of it as a screen sleep timer, not a PC sleep timer. It also has a phone r
 - **Turn displays off now** — available in the timer view, in the finished state, in the tray menu, and on the phone remote.
 - **Processes tab** — switch from **Timer** to **Processes** in the title bar to see every running process with CPU, memory, threads, handles, session, start time and path. Search by name/PID/path, sort by memory/CPU/name, open a process for detailed info (parent, user, command line, description/company/version, working/private/virtual memory, priorities, window title and more) and **End process** after confirming. Core Windows processes and Lull itself are protected.
 - **Phone mouse & keyboard** — the phone remote has a **Mouse** tab with a touchpad, click, scroll and drag buttons, plus a text box and quick keys to type on the PC.
-- **Desktop apps from your phone** — the phone remote's **Desktop** tab lists the applications in your Start Menu, shows whether each is currently open on the PC, lets you search and pin favorites, and opens any listed app with a tap (over LAN or the cloud relay).
+- **Desktop apps from your phone** — the phone remote's **Desktop** tab lists the applications in your Start Menu with open apps first, shows whether each is currently open on the PC, lets you search and pin favorites, opens any listed app with a tap, and shows a **desktop snapshot** so you can see what's on the PC screen (over LAN or the cloud relay).
 - **Lives in the system tray** — closing the window (X) hides Lull to the tray; it keeps running and keeping the PC awake. The tray menu shows the countdown and lets you open, pause, resume, cancel, turn displays off, or **Quit Lull (allow sleep)**.
 - **Honest quit** — quitting Lull from the tray menu, the footer's Quit link, or the phone remote releases the power requests, so Windows goes back to its normal sleep settings.
 
@@ -37,7 +37,7 @@ From the phone you can use all the controls:
 - **Turn displays off now** / **Turn displays off again**.
 - **Wake displays** — including while Lull mode is active.
 - **Show on PC** — brings the Lull window up on the PC.
-- **Desktop tab** — a toolbar of your pinned apps plus a searchable list of Start Menu applications. Each app shows **Open** or **Closed** based on running processes on the PC; tap an app to open it, or **Pin** / **Unpin** favorites. Works over LAN and the Render relay.
+- **Desktop tab** — a toolbar of your pinned apps plus a searchable list of Start Menu applications, with open apps listed first. Each app shows **Open** or **Closed** based on running processes on the PC; tap an app to open it, or **Pin** / **Unpin** favorites. Tap the monitor button in the Desktop toolbar to capture and view a snapshot of the PC's desktop; tap the image to refresh (captured on demand, not streamed). Works over LAN and the Render relay.
 - **Processes tab** — the same process list, search, sort, detailed info and **End process** controls as the desktop app (including over the Render relay). Protected Windows processes and Lull itself cannot be ended from here.
 - **Mouse tab** — use the phone as a touchpad and keyboard: drag one finger to move the pointer, tap to left-click, drag two fingers to scroll, two-finger tap to right-click. The buttons below the pad cover Left, Right, Middle, Double, Scroll up/down and **Drag** (toggles holding the left button for drag-and-drop). Type in the text box and tap **Send** to type on the PC, or use the quick keys (Enter, Backspace, Tab, Esc, arrows). Works on LAN; over the Render relay, clicks and typing work, while pointer movement is choppier because each command travels through the internet.
 - **Quit Lull** — asks for confirmation, then quits Lull on the PC (Windows may sleep again).
@@ -67,8 +67,9 @@ The **Desktop** tab discovers installed applications from the user and common St
 
 - **Pinned** — pin up to 24 apps. Pinned IDs are saved in `%APPDATA%\Lull\apps.json`, so the toolbar is the same on every paired phone. Tap a pinned tile to open it or the small **×** to unpin it.
 - **All apps** — search by name or folder, tap an app row to open it, and use **Pin** / **Unpin** to add it to the toolbar.
-- **Open / Closed** — Lull maps each shortcut's target executable (for example `firefox` or `chrome`) to running process names and refreshes the list while the Desktop tab is visible. This is a name-based indicator; an app can show **Open** when another window of the same program is running.
+- **Open / Closed** — Lull maps each shortcut's target executable (for example `firefox` or `chrome`) to running process names and refreshes the list while the Desktop tab is visible. This is a name-based indicator; an app can show **Open** when another window of the same program is running. Apps that are currently open are sorted to the top of the pinned toolbar, the **All apps** list and search results; within each group, pinned apps keep their pin order and other apps are alphabetical.
 - **Opening apps** — the phone only sends an app ID from the cached catalog; Lull resolves it to the original Start Menu shortcut and launches it with `UseShellExecute`. No arbitrary paths or command lines are accepted from the phone. Icons are fetched separately from the app list and cached by the phone, so regular status refreshes stay small.
+- **Desktop snapshot** — tap the monitor button in the Desktop toolbar to see what's currently on the PC desktop (`GET /api/desktop/screenshot`). Lull captures the virtual desktop across all monitors with GDI, scales it down to at most 1600 px on the longest side, and returns a JPEG data URL; the phone displays it in a viewer with **Refresh** (also by tapping the image) and **Close**. Captures are on-demand only. When displays are off in Lull mode the snapshot is usually black; it is a still image, not a live stream or video, and the mouse pointer is not included.
 
 ### Phone remote security & details
 
@@ -87,7 +88,7 @@ Lull itself cannot run on a Render server: turning off monitors and keeping the 
 Phone (anywhere) ──HTTPS──▶ lull-relay on Render ◀──outbound HTTPS long-poll── Lull desktop on the PC
 ```
 
-Every command still executes locally on the PC. The relay only sees timer state and command results.
+Every command still executes locally on the PC. The relay only sees timer state, command payloads/results, and desktop snapshots while a preview is open; nothing is stored on the relay.
 
 What is in the repo for Render:
 
@@ -156,7 +157,7 @@ py scripts/make_icons.py
 | `src/remote.js` | LAN HTTP server, pairing/token auth, rate limiting, QR code generation, static files, and the token-protected JSON API. |
 | `src/processes.js` | Wrapper around `ProcessHelper.exe`: cached process snapshots, details, PID validation, ending processes with protected-process rules. |
 | `src/input.js` | Validates phone mouse/keyboard requests and manages the persistent `InputHelper.exe` process, including idle/quit release of held buttons. |
-| `src/apps.js` | Start Menu app catalog from `AppHelper.exe` (cached list + icons), running-app detection, pinned IDs in `apps.json`, and safe launch by app ID. |
+| `src/apps.js` | Start Menu app catalog from `AppHelper.exe` (cached list + icons), running-app detection, open-first sorting, pinned IDs in `apps.json`, safe launch by app ID, and on-demand desktop snapshot capture. |
 | `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff. |
 | `relay/server.js` | Dependency-free Render relay: serves the phone web app, pairs phones, bridges commands/state to the desktop agent. |
 | `render.yaml` | Render Blueprint for the `lull-relay` web service. |
@@ -166,7 +167,7 @@ py scripts/make_icons.py
 | `native/DisplayOff.cs` | Tiny C# helper: no args turns every display off; `--wake` wakes displays; `--check` verifies it runs. |
 | `native/ProcessHelper.cs` | C# process helper (`list`, `detail`, `kill`): samples CPU over ~300 ms, reads .NET process metrics + WMI (command line, parent, owner), checks protected processes, and ends a process by PID. |
 | `native/InputHelper.cs` | C# input helper: reads mouse/keyboard commands from stdin and injects relative mouse moves, buttons, wheel, Unicode text and key combos with `SendInput`. |
-| `native/AppHelper.cs` | C# app helper (`list`, `processes`, `open`): enumerates Start Menu shortcuts with icons, snapshots running process names, and launches a validated shortcut path. |
+| `native/AppHelper.cs` | C# app helper (`list`, `processes`, `open`, `capture`): enumerates Start Menu shortcuts with icons, snapshots running process names, launches a validated shortcut path, and captures a scaled JPEG snapshot of the virtual desktop. |
 | `assets/` | Generated moon-and-sparkle app/tray icons (`icon.ico`, `icon.png`, `tray.ico`, `tray.png`). |
 
 Power requests held while Lull runs:
@@ -195,14 +196,15 @@ Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/co
 | `GET /api/processes` | Process snapshot: per-process CPU %, CPU time, memory, threads, handles, session, start time, path and protected/Lull flags. |
 | `POST /api/processes/detail` `{pid}` | Full detail for one process (WMI command line, owner/user, parent, version info, virtual/peak/paged memory, priority, window title, etc.). |
 | `POST /api/processes/end` `{pid}` | End a process (403 for protected Windows processes and Lull itself). |
-| `GET /api/apps` | Start Menu app catalog: `{apps: [{id, name, folder, running, pinned, hasIcon}], pinned, total, scannedAt}`. No file paths or icons are sent. |
+| `GET /api/apps` | Start Menu app catalog, open apps first: `{apps: [{id, name, folder, running, pinned, hasIcon}], pinned, total, scannedAt}`. No file paths or icons are sent. |
 | `GET /api/apps/icons` | Icon data URLs keyed by app ID (`{icons: {id: "data:image/png;base64,…"}}`), fetched separately from the list. |
 | `POST /api/apps/open` `{id}` | Launch a discovered Start Menu app by its 12-character hex ID. |
 | `POST /api/apps/pin` `{id, pinned}` | Pin or unpin an app; returns the ordered `pinned` ID list. |
+| `GET /api/desktop/screenshot` | Capture the PC desktop on demand: `{image: "data:image/jpeg;base64,…", width, height, capturedAt}` (scaled to at most 1600 px on the longest side, under 1.5 MB). |
 | `POST /api/mouse` `{op, ...}` | Inject phone mouse/keyboard input on the PC. `op` is `move` (`dx`, `dy`), `click` (`button`, optional `count` 1–3), `down` / `up` (`button`), `wheel` / `hwheel` (`delta`, 120 per notch), `text` (`text`, up to 500 characters) or `key` (`key`, e.g. `enter`, `backspace`, `ctrl+a`). |
 | `POST /api/quit` | Quit Lull (allows Windows to sleep again). |
 
-The mouse endpoint accepts relative pointer moves and injects them directly into Windows, so treat a paired phone like physical access to the PC's mouse and keyboard. Likewise, the apps endpoints can launch any application in the PC's Start Menu.
+The mouse endpoint accepts relative pointer moves and injects them directly into Windows, so treat a paired phone like physical access to the PC's mouse and keyboard. Likewise, the apps endpoints can launch any application in the PC's Start Menu. The screenshot endpoint only returns an image when a paired phone explicitly asks for one, but through the cloud relay that image passes through Render; leave the relay unconfigured if you don't want remote desktop snapshots leaving your LAN.
 
 ## Notes
 
@@ -211,5 +213,5 @@ The mouse endpoint accepts relative pointer moves and injects them directly into
 - Timer state lives in the main process, so the timer keeps counting accurately while the window is hidden or the renderer is throttled.
 - Process details come from `native/ProcessHelper.exe` (compiled by `npm run build:helper`). CPU % is sampled over ~300 ms and normalised across logical processors like Task Manager. Ending processes owned by another user or an elevated process may fail with “Access is denied” unless Lull runs as administrator.
 - Phone mouse/keyboard input comes from `native/InputHelper.exe`. Relative movements go through the normal Windows pointer-speed/acceleration setting, and text/keys are delivered to the foreground app on the PC. On Windows, input injection from a normal-privilege app may not reach apps running elevated as administrator.
-- Desktop app discovery, running-process snapshots and launching come from `native/AppHelper.exe` (compiled by `npm run build:helper`). The first catalog scan reads Start Menu shortcuts and extracts icons and can take a couple of seconds; Lull caches the catalog and icons in memory and refreshes them in the background. Apps that are not in the Start Menu (for example Store/MSIX-only apps without a shortcut) are not listed, and a pinned app stays saved but is ignored if its shortcut is later removed.
+- Desktop app discovery, running-process snapshots, launching and desktop capture come from `native/AppHelper.exe` (compiled by `npm run build:helper`). The first catalog scan reads Start Menu shortcuts and extracts icons and can take a couple of seconds; Lull caches the catalog and icons in memory and refreshes them in the background. Apps that are not in the Start Menu (for example Store/MSIX-only apps without a shortcut) are not listed, and a pinned app stays saved but is ignored if its shortcut is later removed. Desktop snapshots use GDI `CopyFromScreen` across the DPI-aware virtual screen, scale down to at most 1600 px on the longest side and encode JPEG at decreasing quality to stay under the relay's 2 MB result limit; when displays are off (Lull mode or Windows idle) the capture is typically black, and the mouse cursor is not drawn.
 - Lull makes no outbound network requests and sends no telemetry unless the optional cloud relay is configured; then it only talks to your configured Render URL.

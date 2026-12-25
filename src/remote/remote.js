@@ -71,6 +71,19 @@ const els = {
   appsEmptyTitle: document.getElementById('apps-empty-title'),
   appsEmptySub: document.getElementById('apps-empty-sub'),
   appsError: document.getElementById('apps-error'),
+  appsScreen: document.getElementById('apps-screen'),
+  screenOverlay: document.getElementById('screen-overlay'),
+  screenTitle: document.getElementById('screen-title'),
+  screenSubtitle: document.getElementById('screen-subtitle'),
+  screenClose: document.getElementById('screen-close'),
+  screenShot: document.getElementById('screen-shot'),
+  screenImage: document.getElementById('screen-image'),
+  screenPlaceholder: document.getElementById('screen-placeholder'),
+  screenPlaceholderText: document.getElementById('screen-placeholder-text'),
+  screenNote: document.getElementById('screen-note'),
+  screenError: document.getElementById('screen-error'),
+  screenCloseBtn: document.getElementById('screen-close-btn'),
+  screenRefreshBtn: document.getElementById('screen-refresh-btn'),
   mousePad: document.getElementById('mouse-pad'),
   mousePadLabel: document.getElementById('mouse-pad-label'),
   mousePadDrag: document.getElementById('mouse-pad-drag'),
@@ -140,6 +153,13 @@ let appsPollTimer = null;
 let appsQuery = '';
 const appsOpening = new Set();
 const appsPinPending = new Set();
+let screenRequestSeq = 0;
+let screenLoading = false;
+let screenImageUrl = null;
+let screenCapturedAt = null;
+let screenMeta = '';
+let screenErrorText = '';
+let screenReturnFocus = null;
 
 const MOUSE_MOVE_SCALE = 1.5;
 const MOUSE_TAP_MAX_TRAVEL = 10;
@@ -269,6 +289,7 @@ function showPair(message) {
   stopAppsPolling();
   pauseMouseControl({ releaseButtons: false });
   hideMobileDetail({ refresh: false });
+  closeScreenView({ restoreFocus: false });
   els.appView.hidden = true;
   els.quitView.hidden = true;
   els.pairView.hidden = false;
@@ -291,6 +312,7 @@ function showQuit() {
   stopAppsPolling();
   pauseMouseControl({ releaseButtons: false });
   hideMobileDetail({ refresh: false });
+  closeScreenView({ restoreFocus: false });
   els.appView.hidden = true;
   els.pairView.hidden = true;
   els.quitView.hidden = false;
@@ -523,6 +545,7 @@ function setMobileView(view) {
     scheduleAppsPolling();
   } else {
     stopAppsPolling();
+    closeScreenView({ restoreFocus: false });
   }
   window.scrollTo(0, 0);
 }
@@ -1164,16 +1187,36 @@ function buildAppRow(app) {
   return row;
 }
 
+function sortAppsOpenFirst(apps) {
+  return apps.slice().sort((a, b) => {
+    if (a.running !== b.running) return a.running ? -1 : 1;
+    return (
+      String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }) ||
+      String(a.folder || '').localeCompare(String(b.folder || ''), undefined, { sensitivity: 'base' })
+    );
+  });
+}
+
 function renderApps({ resetScroll = false } = {}) {
   const scrollTop = resetScroll ? 0 : els.appsScroll.scrollTop;
   const query = appsQuery.trim().toLowerCase();
   const hasQuery = query.length > 0;
   const byId = new Map(appsList.map((app) => [app.id, app]));
-  const pinnedApps = appsPinned.map((id) => byId.get(id)).filter(Boolean);
+  // Keep pin order within the open and closed groups, but show open pinned apps first.
+  const pinnedApps = appsPinned
+    .map((id, index) => ({ app: byId.get(id), index }))
+    .filter((entry) => entry.app)
+    .sort((a, b) => {
+      if (a.app.running !== b.app.running) return a.app.running ? -1 : 1;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.app);
   const runningCount = appsList.filter((app) => app.running).length;
-  const filtered = hasQuery
-    ? appsList.filter((app) => `${app.name || ''} ${app.folder || ''}`.toLowerCase().includes(query))
-    : appsList;
+  const filtered = sortAppsOpenFirst(
+    hasQuery
+      ? appsList.filter((app) => `${app.name || ''} ${app.folder || ''}`.toLowerCase().includes(query))
+      : appsList,
+  );
 
   if (!appsLoaded) {
     els.appsSummary.textContent = appsLoading ? 'Loading apps…' : 'Couldn’t load apps';
@@ -1382,6 +1425,152 @@ els.appSearch.addEventListener('input', () => {
 
 els.appsRefresh.addEventListener('click', () => {
   refreshApps({ silent: appsList.length > 0, reloadIcons: !appsIconsFetched });
+});
+
+function safeScreenImage(value) {
+  return typeof value === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value)
+    ? value
+    : null;
+}
+
+function formatScreenTime(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+}
+
+function renderScreen() {
+  const hasImage = Boolean(screenImageUrl);
+  if (hasImage) {
+    if (els.screenImage.getAttribute('src') !== screenImageUrl) {
+      els.screenImage.src = screenImageUrl;
+    }
+    els.screenImage.hidden = false;
+  } else {
+    els.screenImage.hidden = true;
+    els.screenImage.removeAttribute('src');
+  }
+
+  els.screenShot.classList.toggle('has-image', hasImage);
+  els.screenShot.classList.toggle('is-loading', screenLoading);
+  els.screenShot.disabled = screenLoading;
+  els.screenPlaceholder.hidden = hasImage;
+  els.screenPlaceholderText.textContent = screenLoading
+    ? 'Capturing your desktop…'
+    : 'Tap to see what’s on your PC desktop';
+  els.screenNote.hidden = !(current && current.mode === 'off');
+  els.screenError.hidden = !screenErrorText;
+  if (screenErrorText) els.screenError.textContent = screenErrorText;
+  els.screenRefreshBtn.disabled = screenLoading;
+  els.screenRefreshBtn.textContent = screenLoading ? 'Capturing…' : 'Refresh';
+  els.screenOverlay.setAttribute('aria-busy', String(screenLoading));
+
+  if (screenLoading) {
+    els.screenSubtitle.textContent = 'Capturing your desktop…';
+  } else if (hasImage) {
+    const time = formatScreenTime(screenCapturedAt);
+    const parts = [];
+    if (screenMeta) parts.push(screenMeta);
+    if (time) parts.push(`Updated ${time}`);
+    els.screenSubtitle.textContent = parts.length
+      ? `${parts.join(' · ')} · tap image to refresh`
+      : 'Tap image to refresh';
+  } else if (screenErrorText) {
+    els.screenSubtitle.textContent = 'Couldn’t capture your desktop';
+  } else {
+    els.screenSubtitle.textContent = 'Tap to see what’s on your PC';
+  }
+}
+
+async function captureDesktopPreview() {
+  if (!token || screenLoading || els.screenOverlay.hidden) return;
+  const seq = ++screenRequestSeq;
+  screenLoading = true;
+  screenErrorText = '';
+  renderScreen();
+
+  const result = await apiFetch('/api/desktop/screenshot');
+  if (seq !== screenRequestSeq) return;
+  screenLoading = false;
+  if (!result || !result.ok) {
+    if (result && result.unauthorized) {
+      closeScreenView({ restoreFocus: false });
+      return;
+    }
+    screenErrorText = (result && result.error) || 'Could not capture the desktop.';
+    renderScreen();
+    return;
+  }
+
+  const data = result.data || {};
+  const image = safeScreenImage(data.image);
+  if (!image) {
+    screenErrorText = 'Your PC returned an invalid desktop preview.';
+    renderScreen();
+    return;
+  }
+  screenImageUrl = image;
+  screenCapturedAt = typeof data.capturedAt === 'string' ? data.capturedAt : '';
+  const width = Number(data.width);
+  const height = Number(data.height);
+  screenMeta = width > 0 && height > 0 ? `${Math.round(width)} × ${Math.round(height)}` : '';
+  screenErrorText = '';
+  renderScreen();
+}
+
+function openScreenView() {
+  if (!token || activeView !== 'app' || mobileView !== 'apps') return;
+  screenReturnFocus =
+    document.activeElement && typeof document.activeElement.focus === 'function'
+      ? document.activeElement
+      : null;
+  screenRequestSeq += 1;
+  screenLoading = false;
+  screenImageUrl = null;
+  screenCapturedAt = null;
+  screenMeta = '';
+  screenErrorText = '';
+  els.screenOverlay.hidden = false;
+  renderScreen();
+  captureDesktopPreview();
+  try {
+    els.screenClose.focus({ preventScroll: true });
+  } catch {
+    // Ignore focus restrictions on older mobile browsers.
+  }
+}
+
+function closeScreenView({ restoreFocus = true } = {}) {
+  screenRequestSeq += 1;
+  screenLoading = false;
+  screenImageUrl = null;
+  screenCapturedAt = null;
+  screenMeta = '';
+  screenErrorText = '';
+  els.screenOverlay.hidden = true;
+  renderScreen();
+  const target = screenReturnFocus;
+  screenReturnFocus = null;
+  if (restoreFocus && target && document.contains(target) && typeof target.focus === 'function') {
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus restrictions on older mobile browsers.
+    }
+  }
+}
+
+els.appsScreen.addEventListener('click', openScreenView);
+els.screenClose.addEventListener('click', () => closeScreenView());
+els.screenCloseBtn.addEventListener('click', () => closeScreenView());
+els.screenRefreshBtn.addEventListener('click', () => captureDesktopPreview());
+els.screenShot.addEventListener('click', () => captureDesktopPreview());
+els.screenOverlay.addEventListener('click', (event) => {
+  if (event.target === els.screenOverlay) closeScreenView();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !els.screenOverlay.hidden) closeScreenView();
 });
 
 // ---------------------------------------------------------------------------

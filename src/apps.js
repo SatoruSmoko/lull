@@ -8,6 +8,8 @@ const HELPER_PATH = path.join(__dirname, '..', 'native', 'AppHelper.exe');
 const LIST_TIMEOUT_MS = 20000;
 const PROCESSES_TIMEOUT_MS = 8000;
 const OPEN_TIMEOUT_MS = 12000;
+const CAPTURE_TIMEOUT_MS = 12000;
+const MAX_IMAGE_DATA_CHARS = 1500000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const RUNNING_CACHE_MS = 1000;
 const CATALOG_REFRESH_MS = 5 * 60 * 1000;
@@ -51,6 +53,7 @@ function createAppManager({
   let pins = null;
   let runningSnapshot = null;
   let runningPromise = null;
+  let capturePromise = null;
 
   function runHelper(args, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -262,8 +265,49 @@ function createAppManager({
       pinned: pinnedSet.has(app.id),
       hasIcon: Boolean(app.icon),
     }));
+    apps.sort(
+      (a, b) =>
+        Number(b.running) - Number(a.running) ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) ||
+        a.folder.localeCompare(b.folder, undefined, { sensitivity: 'base' }) ||
+        a.id.localeCompare(b.id),
+    );
 
     return { apps, pinned, scannedAt: cat.loadedAt, total: apps.length };
+  }
+
+  function captureDesktop() {
+    if (!capturePromise) {
+      capturePromise = runHelper(['capture'], CAPTURE_TIMEOUT_MS)
+        .then((result) => {
+          if (
+            typeof result.image !== 'string' ||
+            result.image.length > MAX_IMAGE_DATA_CHARS ||
+            !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(result.image)
+          ) {
+            throw codedError(
+              'The app helper returned an invalid desktop preview.',
+              500,
+              'helper_failed',
+            );
+          }
+          const width = Number(result.width);
+          const height = Number(result.height);
+          return {
+            image: result.image,
+            width: Number.isFinite(width) && width > 0 ? Math.round(width) : 0,
+            height: Number.isFinite(height) && height > 0 ? Math.round(height) : 0,
+            capturedAt:
+              typeof result.capturedAt === 'string' && result.capturedAt
+                ? result.capturedAt
+                : new Date().toISOString(),
+          };
+        })
+        .finally(() => {
+          capturePromise = null;
+        });
+    }
+    return capturePromise;
   }
 
   async function listAppIcons() {
@@ -320,7 +364,7 @@ function createAppManager({
     return { id: app.id, name: app.name };
   }
 
-  return { listApps, listAppIcons, setAppPinned, openApp };
+  return { listApps, listAppIcons, setAppPinned, openApp, captureDesktop };
 }
 
 module.exports = { createAppManager, APP_ID_PATTERN, MAX_PINNED, HELPER_PATH };

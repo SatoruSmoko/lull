@@ -7,7 +7,7 @@
  * remote over HTTPS and bridges it to the desktop Lull app on the PC, which
  * connects OUTBOUND via /agent/* endpoints. The desktop executes every
  * command locally (timers, display off/wake, power requests, processes,
- * desktop apps, mouse/keyboard input).
+ * desktop apps, desktop preview, mouse/keyboard input).
  */
 
 const crypto = require('node:crypto');
@@ -499,7 +499,11 @@ function createRelayServer({
       return;
     }
 
-    if (pathname === '/api/apps' || pathname === '/api/apps/icons') {
+    if (
+      pathname === '/api/apps' ||
+      pathname === '/api/apps/icons' ||
+      pathname === '/api/desktop/screenshot'
+    ) {
       if (req.method !== 'GET') {
         sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
         return;
@@ -508,12 +512,21 @@ function createRelayServer({
         sendJson(res, 503, { ok: false, error: 'Lull on your PC is offline.' });
         return;
       }
-      const command = pathname === '/api/apps/icons' ? 'listAppIcons' : 'listApps';
+      const command =
+        pathname === '/api/desktop/screenshot'
+          ? 'captureDesktop'
+          : pathname === '/api/apps/icons'
+            ? 'listAppIcons'
+            : 'listApps';
       const result = await enqueueCommand(command, {});
       if (!result.ok) {
         sendJson(res, result.status || 500, {
           ok: false,
-          error: result.error || 'Could not list desktop apps on the PC.',
+          error:
+            result.error ||
+            (pathname === '/api/desktop/screenshot'
+              ? 'Could not capture the desktop.'
+              : 'Could not list desktop apps on the PC.'),
         });
         return;
       }

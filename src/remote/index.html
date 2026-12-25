@@ -251,6 +251,12 @@
               aria-label="Search desktop apps"
             />
           </label>
+          <button class="icon-btn" id="apps-screen" type="button" title="View desktop" aria-label="View desktop">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="1.8" y="2.6" width="12.4" height="8.4" rx="1.6" />
+              <path d="M5.4 13.6h5.2M8 11v2.6" />
+            </svg>
+          </button>
           <button class="icon-btn" id="apps-refresh" type="button" title="Refresh apps" aria-label="Refresh apps">
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path d="M13.2 6.7A5.4 5.4 0 1 0 13.4 9" />
@@ -430,6 +436,58 @@
               <button class="btn btn-danger-solid" id="detail-confirm-yes" type="button">End process</button>
             </div>
           </div>
+        </footer>
+      </section>
+    </div>
+
+    <div class="detail-overlay screen-overlay" id="screen-overlay" hidden>
+      <section class="screen-sheet" role="dialog" aria-modal="true" aria-labelledby="screen-title">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="screen-title">Desktop</h2>
+            <p id="screen-subtitle">Tap to see what’s on your PC</p>
+          </div>
+          <button class="detail-close" id="screen-close" type="button" aria-label="Close desktop preview" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="screen-body">
+          <div class="screen-stack">
+            <button
+              class="screen-shot"
+              id="screen-shot"
+              type="button"
+              title="Refresh desktop preview"
+              aria-label="Refresh desktop preview"
+            >
+              <img
+                class="screen-image"
+                id="screen-image"
+                alt="What’s on your PC desktop right now"
+                draggable="false"
+                hidden
+              />
+              <span class="screen-placeholder" id="screen-placeholder">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4.5" width="18" height="12.5" rx="2.2" />
+                  <path d="M8.5 20h7M12 17v3" />
+                </svg>
+                <span id="screen-placeholder-text">Capturing your desktop…</span>
+              </span>
+            </button>
+            <p class="screen-note" id="screen-note" hidden>
+              Displays are off in Lull mode, so the snapshot may be black.
+            </p>
+            <p class="screen-error" id="screen-error" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <footer class="screen-foot">
+          <button class="btn btn-ghost" id="screen-close-btn" type="button">Close</button>
+          <button class="btn btn-primary" id="screen-refresh-btn" type="button">Refresh</button>
         </footer>
       </section>
     </div>

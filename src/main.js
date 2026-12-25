@@ -522,6 +522,7 @@ function setupRemoteServer() {
       listAppIcons: () => appManager.listAppIcons(),
       openApp: (id) => appManager.openApp(id),
       setAppPinned: (id, pinned) => appManager.setAppPinned(id, pinned),
+      captureDesktop: () => appManager.captureDesktop(),
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },
@@ -591,6 +592,7 @@ function setupCloudAgent() {
       setAppPinned: async (payload) => ({
         data: await appManager.setAppPinned(payload.id, payload.pinned),
       }),
+      captureDesktop: async () => ({ data: await appManager.captureDesktop() }),
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },

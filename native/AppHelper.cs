@@ -17,11 +17,18 @@ using System.Text.RegularExpressions;
 //   list [root]          -> {"ok":true,"apps":[{"id","name","folder","match":[...],"shortcut","icon"}]}
 //   processes            -> {"ok":true,"names":["explorer",...]}
 //   open <shortcutPath>  -> {"ok":true}
+//   capture              -> {"ok":true,"image":"data:image/jpeg;base64,...","width","height","capturedAt"}
 //   --check              -> {"ok":true,"helper":"AppHelper"}
 internal static class AppHelper
 {
     private const uint SHGFI_ICON = 0x000000100;
     private const uint SHGFI_LARGEICON = 0x000000000;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+    private const int MaxCaptureDimension = 1600;
+    private const int MaxJpegBytes = 1100000;
 
     private static readonly HashSet<string> AllowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -61,6 +68,15 @@ internal static class AppHelper
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
     private sealed class AppEntry
     {
         public string Id;
@@ -95,6 +111,8 @@ internal static class AppHelper
                     return ProcessesCommand();
                 case "open":
                     return OpenCommand(args);
+                case "capture":
+                    return CaptureCommand();
                 default:
                     WriteError("Unknown command.", "invalid");
                     return 1;
@@ -405,6 +423,125 @@ internal static class AppHelper
         {
             WriteError("Couldn't open the app: " + ex.Message, "launch_failed");
             return 1;
+        }
+    }
+
+    private static int CaptureCommand()
+    {
+        try
+        {
+            EnableDpiAwareness();
+            int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int screenWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            int screenHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (screenWidth <= 0 || screenHeight <= 0)
+            {
+                WriteError("No display is available to capture.", "capture_failed");
+                return 1;
+            }
+
+            double scale = 1.0;
+            int largest = Math.Max(screenWidth, screenHeight);
+            if (largest > MaxCaptureDimension)
+            {
+                scale = (double)MaxCaptureDimension / largest;
+            }
+            int outWidth = Math.Max(1, (int)Math.Round(screenWidth * scale));
+            int outHeight = Math.Max(1, (int)Math.Round(screenHeight * scale));
+
+            byte[] jpeg = null;
+            using (Bitmap shot = new Bitmap(screenWidth, screenHeight, PixelFormat.Format24bppRgb))
+            {
+                using (Graphics capture = Graphics.FromImage(shot))
+                {
+                    capture.CopyFromScreen(
+                        left,
+                        top,
+                        0,
+                        0,
+                        new Size(screenWidth, screenHeight),
+                        CopyPixelOperation.SourceCopy);
+                }
+
+                using (Bitmap output = new Bitmap(outWidth, outHeight, PixelFormat.Format24bppRgb))
+                {
+                    using (Graphics resized = Graphics.FromImage(output))
+                    {
+                        resized.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        resized.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        resized.SmoothingMode = SmoothingMode.HighQuality;
+                        resized.CompositingQuality = CompositingQuality.HighQuality;
+                        resized.DrawImage(shot, new Rectangle(0, 0, outWidth, outHeight));
+                    }
+
+                    int[] qualities = new int[] { 72, 60, 48, 36 };
+                    foreach (int quality in qualities)
+                    {
+                        jpeg = EncodeJpeg(output, quality);
+                        if (jpeg != null && jpeg.Length <= MaxJpegBytes) break;
+                        jpeg = null;
+                    }
+                }
+            }
+
+            if (jpeg == null)
+            {
+                WriteError("The desktop snapshot is too large to send.", "capture_failed");
+                return 1;
+            }
+
+            StringBuilder sb = new StringBuilder(jpeg.Length * 2 + 256);
+            sb.Append("{\"ok\":true,\"image\":\"data:image/jpeg;base64,");
+            sb.Append(Convert.ToBase64String(jpeg));
+            sb.Append("\",\"width\":").Append(outWidth.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"height\":").Append(outHeight.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"sourceWidth\":").Append(screenWidth.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"sourceHeight\":").Append(screenHeight.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"capturedAt\":").Append(Quote(DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture)));
+            sb.Append('}');
+            Console.WriteLine(sb.ToString());
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            WriteError("Couldn't capture the desktop: " + ex.Message, "capture_failed");
+            return 1;
+        }
+    }
+
+    private static void EnableDpiAwareness()
+    {
+        try
+        {
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        }
+        catch
+        {
+            // Older Windows versions do not have SetProcessDpiAwarenessContext.
+        }
+        try { SetProcessDPIAware(); } catch { }
+    }
+
+    private static byte[] EncodeJpeg(Bitmap bitmap, int quality)
+    {
+        ImageCodecInfo encoder = null;
+        foreach (ImageCodecInfo codec in ImageCodecInfo.GetImageEncoders())
+        {
+            if (string.Equals(codec.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase))
+            {
+                encoder = codec;
+                break;
+            }
+        }
+        if (encoder == null) return null;
+
+        using (EncoderParameters parameters = new EncoderParameters(1))
+        using (MemoryStream stream = new MemoryStream())
+        {
+            parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+            bitmap.Save(stream, encoder, parameters);
+            return stream.ToArray();
         }
     }
 
