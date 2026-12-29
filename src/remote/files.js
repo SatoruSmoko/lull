@@ -11,11 +11,13 @@
  */
 (function () {
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const PAGE_SIZE = 25; // 5 x 5
+  const BATCH_SIZE = 16; // 4 x 4 tray, loaded as the user reaches the bottom
   const SORT_STORAGE_KEY = 'lull.files.sort';
+  const SORT_STORAGE_KEY_SECONDARY = 'lull.files.sortSecondary';
   const SORT_VALUES = new Set([
     'name-asc', 'name-desc', 'date-desc', 'date-asc', 'type-asc', 'size-desc', 'size-asc',
   ]);
+  const SECONDARY_SORT_VALUES = new Set(['none', ...SORT_VALUES]);
   const KIND_RANK = { folder: 0, image: 1, video: 2, audio: 3, text: 4, pdf: 5, other: 6 };
 
   const ICONS = {
@@ -51,17 +53,18 @@
   const el = {};
   const ids = [
     'files-view', 'files-roots', 'files-up', 'files-location', 'files-refresh', 'files-search',
-    'files-sort', 'files-select', 'files-selection-bar', 'files-selection-count',
-    'files-selection-open', 'files-selection-cancel', 'files-page-prev', 'files-page-next',
-    'files-page-info', 'files-summary', 'files-truncated', 'files-scroll', 'files-list',
-    'files-empty', 'files-empty-title', 'files-empty-sub', 'files-error',
+    'files-sort', 'files-sort-secondary', 'files-select', 'files-selection-bar', 'files-selection-count',
+    'files-selection-open', 'files-selection-cancel', 'files-page-info', 'files-summary',
+    'files-truncated', 'files-scroll', 'files-list', 'files-empty', 'files-empty-title',
+    'files-empty-sub', 'files-error', 'files-sentinel', 'files-sentinel-text',
     'files-actions-overlay', 'files-actions-title', 'files-actions-subtitle', 'files-actions-close',
     'files-actions-rename', 'files-actions-move', 'files-actions-cancel',
     'files-viewer-overlay', 'files-viewer-name', 'files-viewer-subtitle', 'files-viewer-close',
-    'files-viewer-loading', 'files-viewer-image', 'files-viewer-video', 'files-viewer-audio',
-    'files-viewer-text', 'files-viewer-pdf', 'files-viewer-pdf-link', 'files-viewer-message',
-    'files-viewer-meta', 'files-viewer-rename', 'files-viewer-move', 'files-viewer-close-btn',
-    'files-viewer-nav', 'files-viewer-prev', 'files-viewer-next', 'files-viewer-counter',
+    'files-viewer-fullscreen', 'files-viewer-loading', 'files-viewer-image', 'files-viewer-video',
+    'files-viewer-audio', 'files-viewer-text', 'files-viewer-pdf', 'files-viewer-pdf-link',
+    'files-viewer-message', 'files-viewer-meta', 'files-viewer-rename', 'files-viewer-move',
+    'files-viewer-close-btn', 'files-viewer-nav', 'files-viewer-prev', 'files-viewer-next',
+    'files-viewer-counter',
     'files-rename-overlay', 'files-rename-title', 'files-rename-subtitle', 'files-rename-close',
     'files-rename-form', 'files-rename-input', 'files-rename-error', 'files-rename-cancel', 'files-rename-save',
     'files-move-overlay', 'files-move-title', 'files-move-subtitle', 'files-move-close',
@@ -96,9 +99,12 @@
   let current = null;
   let query = '';
   let sortOption = readStoredSort();
-  let page = 0;
+  let sortSecondary = readStoredSecondarySort();
+  let loadedCount = 0;
+  let loadingMore = false;
   let loadSeq = 0;
   let loading = false;
+  let sentinelObserver = null;
 
   let selectMode = false;
   const selected = new Set(); // absolute paths of selected images
@@ -141,9 +147,27 @@
     return 'name-asc';
   }
 
+  function readStoredSecondarySort() {
+    try {
+      const stored = window.localStorage.getItem(SORT_STORAGE_KEY_SECONDARY);
+      if (stored && SECONDARY_SORT_VALUES.has(stored)) return stored;
+    } catch {
+      // Ignore storage errors.
+    }
+    return 'none';
+  }
+
   function storeSort(value) {
     try {
       window.localStorage.setItem(SORT_STORAGE_KEY, value);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function storeSecondarySort(value) {
+    try {
+      window.localStorage.setItem(SORT_STORAGE_KEY_SECONDARY, value);
     } catch {
       // Ignore storage errors.
     }
@@ -230,29 +254,41 @@
     return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
   }
 
-  function compareEntries(a, b) {
-    // Folders always stay first so navigation remains predictable.
-    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+  function compareByCriterion(a, b, criterion) {
     const dateOf = (item) => {
       const value = Date.parse(item.modifiedAt || '');
       return Number.isFinite(value) ? value : 0;
     };
-    switch (sortOption) {
+    switch (criterion) {
+      case 'name-asc':
+        return compareNames(a, b);
       case 'name-desc':
         return -compareNames(a, b);
       case 'date-desc':
-        return dateOf(b) - dateOf(a) || compareNames(a, b);
+        return dateOf(b) - dateOf(a);
       case 'date-asc':
-        return dateOf(a) - dateOf(b) || compareNames(a, b);
+        return dateOf(a) - dateOf(b);
       case 'type-asc':
-        return (KIND_RANK[a.kind] ?? 9) - (KIND_RANK[b.kind] ?? 9) || compareNames(a, b);
+        return (KIND_RANK[a.kind] ?? 9) - (KIND_RANK[b.kind] ?? 9);
       case 'size-desc':
-        return (Number(b.size) || 0) - (Number(a.size) || 0) || compareNames(a, b);
+        return (Number(b.size) || 0) - (Number(a.size) || 0);
       case 'size-asc':
-        return (Number(a.size) || 0) - (Number(b.size) || 0) || compareNames(a, b);
+        return (Number(a.size) || 0) - (Number(b.size) || 0);
       default:
-        return compareNames(a, b);
+        return 0;
     }
+  }
+
+  function compareEntries(a, b) {
+    // Folders always stay first so navigation remains predictable.
+    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+    let compared = compareByCriterion(a, b, sortOption);
+    if (compared !== 0) return compared;
+    if (sortSecondary !== 'none') {
+      compared = compareByCriterion(a, b, sortSecondary);
+      if (compared !== 0) return compared;
+    }
+    return compareNames(a, b);
   }
 
   function sortedEntries({ applyFilter = true } = {}) {
@@ -349,10 +385,9 @@
     setText(el.filesEmptyTitle, message || 'Loading…');
     setText(el.filesEmptySub, '');
     setText(el.filesSummary, 'Loading…');
-    setText(el.pageInfo, 'Page 1 of 1');
-    el.pagePrev.disabled = true;
-    el.pageNext.disabled = true;
+    setText(el.pageInfo, 'Loading…');
     el.filesTruncated.hidden = true;
+    el.sentinel.hidden = true;
     updateSelectionUi();
   }
 
@@ -361,9 +396,8 @@
     el.filesEmpty.hidden = false;
     setText(el.filesEmptyTitle, title || 'Nothing here');
     setText(el.filesEmptySub, sub || '');
-    setText(el.pageInfo, 'Page 1 of 1');
-    el.pagePrev.disabled = true;
-    el.pageNext.disabled = true;
+    setText(el.pageInfo, 'Showing 0 of 0');
+    el.sentinel.hidden = true;
   }
 
   function updateSelectionUi() {
@@ -384,23 +418,69 @@
     if (next === selectMode) return;
     selectMode = next;
     selected.clear();
-    renderList();
+    renderList({ reset: false });
   }
 
   function toggleSelected(path) {
     if (selected.has(path)) selected.delete(path);
     else selected.add(path);
-    renderGridTiles(currentPageEntries(), { requestThumbs: false });
+    renderGridTiles(visibleEntries(), { reset: true, requestThumbs: false });
     updateSelectionUi();
   }
 
-  function currentPageEntries() {
+  function visibleEntries() {
     const list = sortedEntries();
-    const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
-    if (page >= totalPages) page = totalPages - 1;
-    if (page < 0) page = 0;
-    const start = page * PAGE_SIZE;
-    return list.slice(start, start + PAGE_SIZE);
+    return list.slice(0, Math.min(loadedCount, list.length));
+  }
+
+  function updatePager(total) {
+    const shown = Math.min(loadedCount, total);
+    const listed = current && Array.isArray(current.entries) ? current.entries.length : total;
+    const truncated = current && current.truncated ? ` · first ${listed} of ${current.total}` : '';
+    let text;
+    if (total <= 0) {
+      text = 'Showing 0 of 0';
+    } else if (shown >= total) {
+      text = `Showing all ${total} item${total === 1 ? '' : 's'}${truncated}`;
+    } else {
+      text = `Showing ${shown} of ${total} · scroll for more${truncated}`;
+    }
+    setText(el.pageInfo, text);
+    el.pageInfo.title = text;
+    const hasMore = shown < total;
+    el.sentinel.hidden = !hasMore;
+    if (hasMore) setText(el.sentinelText, `Loading more… ${total - shown} remaining`);
+  }
+
+  function scheduleSentinelCheck() {
+    if (!el.sentinel || el.sentinel.hidden || !current || loadingMore) return;
+    if (typeof window.requestAnimationFrame !== 'function') return;
+    window.requestAnimationFrame(() => {
+      if (!active || !current || loadingMore || el.sentinel.hidden) return;
+      const root = el.filesScroll;
+      const rootRect = root.getBoundingClientRect();
+      const sentinelRect = el.sentinel.getBoundingClientRect();
+      if (sentinelRect.top <= rootRect.bottom + 4) loadMoreTiles();
+    });
+  }
+
+  function loadMoreTiles() {
+    if (!active || !current || loadingMore) return;
+    const all = sortedEntries();
+    if (loadedCount >= all.length) {
+      updatePager(all.length);
+      return;
+    }
+    loadingMore = true;
+    const start = loadedCount;
+    const nextCount = Math.min(all.length, start + BATCH_SIZE);
+    loadedCount = nextCount;
+    const newEntries = all.slice(start, nextCount);
+    appendGridTiles(newEntries);
+    updatePager(all.length);
+    loadingMore = false;
+    requestThumbnails(newEntries);
+    scheduleSentinelCheck();
   }
 
   async function loadRootsAndOpenHome() {
@@ -447,7 +527,7 @@
     if (!res.ok) {
       showListError(res.error || 'Could not open this folder.');
       if (current) {
-        renderList();
+        renderList({ reset: false });
       } else {
         showEmptyState("Couldn't open this folder", 'Tap Refresh to try again.');
         el.filesLocation.textContent = path;
@@ -458,7 +538,8 @@
     current = res.data;
     query = '';
     el.filesSearch.value = '';
-    page = 0;
+    loadedCount = 0;
+    loadingMore = false;
     selectMode = false;
     selected.clear();
     thumbCache.clear();
@@ -504,9 +585,9 @@
     openViewer(images[0], images);
   }
 
-  function renderGridTiles(entries, { requestThumbs = true } = {}) {
+  function renderGridTiles(entries, { requestThumbs = true, reset = true } = {}) {
     if (!current) return;
-    el.filesList.textContent = '';
+    if (reset) el.filesList.textContent = '';
     el.filesList.classList.toggle('is-selecting', selectMode);
     if (entries.length === 0) return;
 
@@ -587,6 +668,36 @@
     if (requestThumbs) requestThumbnails(entries);
   }
 
+  function appendGridTiles(entries) {
+    renderGridTiles(entries, { requestThumbs: false, reset: false });
+  }
+
+  function applyThumbnails(paths) {
+    const wanted = new Set(paths);
+    const tiles = el.filesList.querySelectorAll('.files-tile');
+    for (const tile of tiles) {
+      const tilePath = tile.dataset.path;
+      if (!wanted.has(tilePath)) continue;
+      const thumb = thumbCache.get(tilePath);
+      if (typeof thumb !== 'string' || !thumb.startsWith('data:image/')) continue;
+      const preview = tile.querySelector('.files-tile-preview');
+      if (!preview) continue;
+      preview.classList.remove('is-loading');
+      let img = preview.querySelector('.files-tile-img');
+      if (!img) {
+        const svg = preview.querySelector('svg');
+        if (svg) svg.remove();
+        img = document.createElement('img');
+        img.className = 'files-tile-img';
+        img.alt = '';
+        img.draggable = false;
+        img.loading = 'lazy';
+        preview.prepend(img);
+      }
+      img.src = thumb;
+    }
+  }
+
   async function requestThumbnails(entries) {
     const paths = [];
     for (const entry of entries) {
@@ -597,11 +708,7 @@
     }
     if (paths.length === 0 || !ctx) return;
 
-    const token = ++thumbRequestToken;
-    const pathAtRequest = current ? current.path : null;
-    const pageAtRequest = page;
     for (const itemPath of paths) thumbPending.add(itemPath);
-
     const res = await ctx.apiFetch('/api/files/thumbnails', {
       method: 'POST',
       body: { paths },
@@ -617,13 +724,10 @@
       for (const itemPath of paths) thumbCache.set(itemPath, null);
     }
 
-    if (token === thumbRequestToken && active && current &&
-        current.path === pathAtRequest && page === pageAtRequest) {
-      renderGridTiles(currentPageEntries(), { requestThumbs: false });
-    }
+    if (active && current) applyThumbnails(paths);
   }
 
-  function renderList() {
+  function renderList({ reset = true } = {}) {
     if (!current) return;
     renderMainRoots();
 
@@ -631,15 +735,14 @@
     el.filesLocation.title = current.path || '';
     el.filesUp.disabled = !current.parent;
     el.sort.value = sortOption;
+    el.sortSecondary.value = sortSecondary;
 
     const all = Array.isArray(current.entries) ? current.entries : [];
     const entries = sortedEntries();
     const total = entries.length;
-    const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-    if (page >= totalPages) page = totalPages - 1;
-    if (page < 0) page = 0;
-    const start = page * PAGE_SIZE;
-    const pageEntries = entries.slice(start, start + PAGE_SIZE);
+    if (reset) loadedCount = Math.min(BATCH_SIZE, total);
+    if (loadedCount <= 0) loadedCount = Math.min(BATCH_SIZE, total);
+    if (loadedCount > total) loadedCount = total;
 
     const filter = query.trim().toLowerCase();
     const folderCount = all.filter((entry) => entry.type === 'folder').length;
@@ -658,26 +761,19 @@
       setText(el.filesTruncated, '');
     }
 
-    if (total > 0) {
-      setText(el.pageInfo, `${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${total} · Page ${page + 1} of ${totalPages}`);
-      el.pagePrev.disabled = page <= 0;
-      el.pageNext.disabled = page >= totalPages - 1;
-    } else {
-      setText(el.pageInfo, 'Page 1 of 1');
-      el.pagePrev.disabled = true;
-      el.pageNext.disabled = true;
-    }
-
     updateSelectionUi();
 
     if (total === 0) {
+      updatePager(0);
       if (filter) showEmptyState('No matches', 'Try a different filter.');
       else showEmptyState('This folder is empty', 'Nothing to show here.');
       return;
     }
 
     el.filesEmpty.hidden = true;
-    renderGridTiles(pageEntries);
+    updatePager(total);
+    renderGridTiles(entries.slice(0, loadedCount), { reset: true });
+    scheduleSentinelCheck();
   }
 
   // -------------------------------------------------------------------------
@@ -786,6 +882,34 @@
     setText(el.viewerCounter, `${viewerState.index + 1} / ${Math.max(1, total)}`);
     el.viewerPrev.disabled = viewerState.index <= 0;
     el.viewerNext.disabled = viewerState.index >= total - 1;
+  }
+
+  function isViewerFullscreen() {
+    const fs = document.fullscreenElement;
+    return Boolean(fs && (fs === el.viewerOverlay || el.viewerOverlay.contains(fs)));
+  }
+
+  function updateFullscreenUi() {
+    const full = isViewerFullscreen();
+    if (el.viewerFullscreen) {
+      el.viewerFullscreen.setAttribute('aria-label', full ? 'Exit fullscreen' : 'Enter fullscreen');
+      el.viewerFullscreen.title = full ? 'Exit fullscreen' : 'Fullscreen';
+    }
+    el.viewerOverlay.classList.toggle('is-fullscreen', full);
+  }
+
+  async function toggleViewerFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (typeof el.viewerOverlay.requestFullscreen === 'function') {
+        await el.viewerOverlay.requestFullscreen();
+      } else {
+        toast('Fullscreen is not supported by this browser.', 'info', 2600);
+      }
+    } catch {
+      toast('Could not enter fullscreen.', 'error', 2600);
+    }
   }
 
   function openViewer(entry, gallery) {
@@ -913,6 +1037,14 @@
       updateViewerNav();
       return;
     }
+    if (isViewerFullscreen() && typeof document.exitFullscreen === 'function') {
+      try {
+        const result = document.exitFullscreen();
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      } catch {
+        // Ignore fullscreen exit errors.
+      }
+    }
     viewerState.seq += 1;
     viewerState.open = false;
     viewerState.entry = null;
@@ -923,6 +1055,7 @@
     resetViewerMedia();
     el.viewerOverlay.hidden = true;
     updateViewerNav();
+    updateFullscreenUi();
     if (restore) restoreFocus(focus);
   }
 
@@ -1259,33 +1392,40 @@
     });
     el.search.addEventListener('input', () => {
       query = el.search.value || '';
-      page = 0;
       renderList();
+      el.filesScroll.scrollTop = 0;
     });
     el.sort.addEventListener('change', () => {
       const next = el.sort.value;
       sortOption = SORT_VALUES.has(next) ? next : 'name-asc';
       storeSort(sortOption);
-      page = 0;
-      renderList();
-    });
-    el.pagePrev.addEventListener('click', () => {
-      if (page <= 0) return;
-      page -= 1;
       renderList();
       el.filesScroll.scrollTop = 0;
     });
-    el.pageNext.addEventListener('click', () => {
-      if (!current) return;
-      const totalPages = Math.max(1, Math.ceil(sortedEntries().length / PAGE_SIZE));
-      if (page >= totalPages - 1) return;
-      page += 1;
+    el.sortSecondary.addEventListener('change', () => {
+      const next = el.sortSecondary.value;
+      sortSecondary = SECONDARY_SORT_VALUES.has(next) ? next : 'none';
+      storeSecondarySort(sortSecondary);
       renderList();
       el.filesScroll.scrollTop = 0;
     });
     el.select.addEventListener('click', () => toggleSelectMode());
     el.selectionCancel.addEventListener('click', () => toggleSelectMode(false));
     el.selectionOpen.addEventListener('click', openSelectedImages);
+
+    // Infinite tray loading: load the next 4 x 4 batch when the bottom of
+    // the shown items nears (plus a plain scroll fallback).
+    el.filesScroll.addEventListener('scroll', () => {
+      if (!current || loadingMore || el.sentinel.hidden) return;
+      const root = el.filesScroll;
+      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 140) loadMoreTiles();
+    }, { passive: true });
+    if (typeof window.IntersectionObserver === 'function') {
+      sentinelObserver = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMoreTiles();
+      }, { root: el.filesScroll, rootMargin: '0px', threshold: 0.01 });
+      sentinelObserver.observe(el.sentinel);
+    }
 
     // Actions sheet.
     el.actionsClose.addEventListener('click', () => closeActions());
@@ -1305,6 +1445,8 @@
     // Viewer.
     el.viewerClose.addEventListener('click', () => closeViewer());
     el.viewerCloseBtn.addEventListener('click', () => closeViewer());
+    el.viewerFullscreen.addEventListener('click', toggleViewerFullscreen);
+    document.addEventListener('fullscreenchange', updateFullscreenUi);
     el.viewerOverlay.addEventListener('click', (event) => {
       if (event.target === el.viewerOverlay) closeViewer();
     });
@@ -1354,6 +1496,10 @@
     ctx = context || {};
     initialized = true;
     el.sort.value = sortOption;
+    el.sortSecondary.value = sortSecondary;
+    if (typeof el.viewerOverlay.requestFullscreen !== 'function') {
+      el.viewerFullscreen.hidden = true;
+    }
     wireEvents();
   }
 
@@ -1369,7 +1515,7 @@
     }
     renderMainRoots();
     if (current) {
-      renderList();
+      renderList({ reset: false });
       loadDirectory(current.path, { quiet: true });
     }
   }
