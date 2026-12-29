@@ -11,7 +11,7 @@
  */
 (function () {
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const BATCH_SIZE = 16; // 4 x 4 tray, loaded as the user reaches the bottom
+  const BATCH_SIZE = 12; // 3 x 4 tray, loaded as the user reaches the bottom
   const SORT_STORAGE_KEY = 'lull.files.sort';
   const SORT_STORAGE_KEY_SECONDARY = 'lull.files.sortSecondary';
   const SORT_VALUES = new Set([
@@ -19,6 +19,16 @@
   ]);
   const SECONDARY_SORT_VALUES = new Set(['none', ...SORT_VALUES]);
   const KIND_RANK = { folder: 0, image: 1, video: 2, audio: 3, text: 4, pdf: 5, other: 6 };
+  const GROUP_ORDER = ['folder', 'image', 'video', 'audio', 'text', 'pdf', 'other'];
+  const GROUP_LABELS = {
+    folder: 'Folders',
+    image: 'Images',
+    video: 'Videos',
+    audio: 'Audio',
+    text: 'Text',
+    pdf: 'PDFs',
+    other: 'Other',
+  };
 
   const ICONS = {
     folder: [{ tag: 'path', d: 'M3 6.5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }],
@@ -65,7 +75,8 @@
     'files-actions-overlay', 'files-actions-title', 'files-actions-subtitle', 'files-actions-close',
     'files-actions-rename', 'files-actions-move', 'files-actions-cancel',
     'files-viewer-overlay', 'files-viewer-name', 'files-viewer-subtitle', 'files-viewer-close',
-    'files-viewer-fullscreen', 'files-viewer-loading', 'files-viewer-image', 'files-viewer-video',
+    'files-viewer-fullscreen', 'files-viewer-media',
+    'files-viewer-loading', 'files-viewer-image', 'files-viewer-video',
     'files-viewer-audio', 'files-viewer-text', 'files-viewer-pdf', 'files-viewer-pdf-link',
     'files-viewer-message', 'files-viewer-meta', 'files-viewer-rename', 'files-viewer-move',
     'files-viewer-close-btn', 'files-viewer-nav', 'files-viewer-prev', 'files-viewer-next',
@@ -110,6 +121,7 @@
   let loadSeq = 0;
   let loading = false;
   let sentinelObserver = null;
+  const collapsedGroups = new Set(); // kinds collapsed while Sort = Type
 
   let selectMode = false;
   const selected = new Set(); // absolute paths of selected images
@@ -495,13 +507,28 @@
     updateSelectionUi();
   }
 
-  function visibleEntries() {
+  function isGrouped() {
+    return sortOption === 'type-asc';
+  }
+
+  function activeEntries() {
     const list = sortedEntries();
+    if (!isGrouped()) return list;
+    return list.filter((entry) => !collapsedGroups.has(entry.kind));
+  }
+
+  function visibleEntries() {
+    const list = activeEntries();
+    // In grouped mode each expanded group shows its own first loadedCount
+    // tiles (renderGridTiles slices per group); otherwise the tray is global.
+    if (isGrouped()) return list;
     return list.slice(0, Math.min(loadedCount, list.length));
   }
 
-  function updatePager(total) {
-    const shown = Math.min(loadedCount, total);
+  function updatePager(total, shownOverride) {
+    const shown = shownOverride === undefined
+      ? Math.min(loadedCount, total)
+      : Math.min(shownOverride, total);
     const listed = current && Array.isArray(current.entries) ? current.entries.length : total;
     const truncated = current && current.truncated ? ` · first ${listed} of ${current.total}` : '';
     let text;
@@ -519,6 +546,18 @@
     if (hasMore) setText(el.sentinelText, `Loading more… ${total - shown} remaining`);
   }
 
+  function groupedLoadedCounts(entries) {
+    const counts = new Map();
+    for (const entry of entries) counts.set(entry.kind, (counts.get(entry.kind) || 0) + 1);
+    return counts;
+  }
+
+  function groupedShownTotal(active, perGroupLimit) {
+    let shown = 0;
+    for (const count of groupedLoadedCounts(active).values()) shown += Math.min(count, perGroupLimit);
+    return shown;
+  }
+
   function scheduleSentinelCheck() {
     if (!el.sentinel || el.sentinel.hidden || !current || loadingMore) return;
     if (typeof window.requestAnimationFrame !== 'function') return;
@@ -533,7 +572,23 @@
 
   function loadMoreTiles() {
     if (!active || !current || loadingMore) return;
-    const all = sortedEntries();
+    if (isGrouped()) {
+      const active = activeEntries();
+      const hasMore = [...groupedLoadedCounts(active).values()].some((count) => count > loadedCount);
+      if (!hasMore) {
+        updatePager(active.length, groupedShownTotal(active, loadedCount));
+        return;
+      }
+      loadingMore = true;
+      loadedCount += BATCH_SIZE;
+      renderGridTiles(active, { reset: true, requestThumbs: false });
+      updatePager(active.length, groupedShownTotal(active, loadedCount));
+      loadingMore = false;
+      requestThumbnails(active);
+      scheduleSentinelCheck();
+      return;
+    }
+    const all = activeEntries();
     if (loadedCount >= all.length) {
       updatePager(all.length);
       return;
@@ -543,7 +598,7 @@
     const nextCount = Math.min(all.length, start + BATCH_SIZE);
     loadedCount = nextCount;
     const newEntries = all.slice(start, nextCount);
-    appendGridTiles(newEntries);
+    renderGridTiles(visibleEntries(), { reset: true, requestThumbs: false });
     updatePager(all.length);
     loadingMore = false;
     requestThumbnails(newEntries);
@@ -661,91 +716,147 @@
     openViewer(images[0], images);
   }
 
-  function renderGridTiles(entries, { requestThumbs = true, reset = true } = {}) {
-    if (!current) return;
-    if (reset) el.filesList.textContent = '';
-    el.filesList.classList.toggle('is-selecting', selectMode);
-    if (entries.length === 0) return;
+  function createTileElement(item) {
+    const wrap = document.createElement('div');
+    wrap.className = 'files-tile-wrap';
+    wrap.setAttribute('role', 'listitem');
 
-    const fragment = document.createDocumentFragment();
-    for (const item of entries) {
-      const wrap = document.createElement('div');
-      wrap.className = 'files-tile-wrap';
-      wrap.setAttribute('role', 'listitem');
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'files-tile';
+    tile.dataset.path = item.path;
+    tile.dataset.kind = item.kind || 'other';
+    const selectable = item.kind === 'image';
+    if (selectMode && selectable && selected.has(item.path)) tile.classList.add('is-selected');
+    if (selectMode && !selectable) tile.classList.add('is-unselectable');
+    const action = selectMode
+      ? selectable
+        ? selected.has(item.path) ? 'Deselect' : 'Select'
+        : ''
+      : item.type === 'folder' ? 'Open folder' : 'Open';
+    tile.setAttribute('aria-label', `${action ? `${action} ` : ''}${item.name}`.trim());
 
-      const tile = document.createElement('button');
-      tile.type = 'button';
-      tile.className = 'files-tile';
-      tile.dataset.path = item.path;
-      tile.dataset.kind = item.kind || 'other';
-      const selectable = item.kind === 'image';
-      if (selectMode && selectable && selected.has(item.path)) tile.classList.add('is-selected');
-      if (selectMode && !selectable) tile.classList.add('is-unselectable');
-      const action = selectMode
-        ? selectable
-          ? selected.has(item.path) ? 'Deselect' : 'Select'
-          : ''
-        : item.type === 'folder' ? 'Open folder' : 'Open';
-      tile.setAttribute('aria-label', `${action ? `${action} ` : ''}${item.name}`.trim());
+    const preview = document.createElement('span');
+    preview.className = 'files-tile-preview';
 
-      const preview = document.createElement('span');
-      preview.className = 'files-tile-preview';
-
-      const wantsThumb = item.kind === 'image' || item.kind === 'video';
-      const thumb = wantsThumb ? thumbCache.get(item.path) : undefined;
-      if (wantsThumb && typeof thumb === 'string' && thumb.startsWith('data:image/')) {
-        const img = document.createElement('img');
-        img.className = 'files-tile-img';
-        img.alt = '';
-        img.draggable = false;
-        img.loading = 'lazy';
-        img.src = thumb;
-        preview.appendChild(img);
-      } else {
-        if (wantsThumb && thumb === undefined) preview.classList.add('is-loading');
-        preview.appendChild(makeIcon(item.kind));
-      }
-
-      if (item.kind === 'video') {
-        const play = document.createElement('span');
-        play.className = 'files-tile-play';
-        play.setAttribute('aria-hidden', 'true');
-        play.textContent = '▶';
-        preview.appendChild(play);
-      }
-
-      const name = document.createElement('span');
-      name.className = 'files-tile-name';
-      name.textContent = item.name;
-
-      const check = document.createElement('span');
-      check.className = 'files-tile-check';
-      check.setAttribute('aria-hidden', 'true');
-      if (selectMode && selectable && selected.has(item.path)) check.textContent = '✓';
-
-      tile.append(preview, name, check);
-      tile.addEventListener('click', () => onTileClick(item));
-
-      const more = document.createElement('button');
-      more.type = 'button';
-      more.className = 'files-tile-more';
-      more.textContent = '⋯';
-      more.setAttribute('aria-label', `Actions for ${item.name}`);
-      more.addEventListener('click', (event) => {
-        event.stopPropagation();
-        openActions(item);
-      });
-
-      wrap.append(tile, more);
-      fragment.appendChild(wrap);
+    const wantsThumb = item.kind === 'image' || item.kind === 'video';
+    const thumb = wantsThumb ? thumbCache.get(item.path) : undefined;
+    if (wantsThumb && typeof thumb === 'string' && thumb.startsWith('data:image/')) {
+      const img = document.createElement('img');
+      img.className = 'files-tile-img';
+      img.alt = '';
+      img.draggable = false;
+      img.loading = 'lazy';
+      img.src = thumb;
+      preview.appendChild(img);
+    } else {
+      if (wantsThumb && thumb === undefined) preview.classList.add('is-loading');
+      preview.appendChild(makeIcon(item.kind));
     }
-    el.filesList.appendChild(fragment);
 
-    if (requestThumbs) requestThumbnails(entries);
+    if (item.kind === 'video') {
+      const play = document.createElement('span');
+      play.className = 'files-tile-play';
+      play.setAttribute('aria-hidden', 'true');
+      play.textContent = '▶';
+      preview.appendChild(play);
+    }
+
+    const name = document.createElement('span');
+    name.className = 'files-tile-name';
+    name.textContent = item.name;
+
+    const check = document.createElement('span');
+    check.className = 'files-tile-check';
+    check.setAttribute('aria-hidden', 'true');
+    if (selectMode && selectable && selected.has(item.path)) check.textContent = '✓';
+
+    tile.append(preview, name, check);
+    tile.addEventListener('click', () => onTileClick(item));
+
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'files-tile-more';
+    more.textContent = '⋯';
+    more.setAttribute('aria-label', `Actions for ${item.name}`);
+    more.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openActions(item);
+    });
+
+    wrap.append(tile, more);
+    return wrap;
   }
 
-  function appendGridTiles(entries) {
-    renderGridTiles(entries, { requestThumbs: false, reset: false });
+  function toggleGroupCollapsed(kind) {
+    if (collapsedGroups.has(kind)) collapsedGroups.delete(kind);
+    else collapsedGroups.add(kind);
+    renderList({ reset: false });
+  }
+
+  function renderGridTiles(entries, { requestThumbs = true, reset = true } = {}) {
+    if (!current) return;
+    const grouped = isGrouped();
+    if (reset) el.filesList.textContent = '';
+    el.filesList.classList.toggle('is-selecting', selectMode);
+    el.filesList.classList.toggle('is-grouped', grouped);
+
+    const shownItems = [];
+    if (grouped) {
+      const all = sortedEntries();
+      const fragment = document.createDocumentFragment();
+      for (const kind of GROUP_ORDER) {
+        const groupEntries = all.filter((entry) => entry.kind === kind);
+        if (groupEntries.length === 0) continue;
+        const collapsed = collapsedGroups.has(kind);
+        const section = document.createElement('section');
+        section.className = `files-group${collapsed ? ' is-collapsed' : ''}`;
+        section.dataset.kind = kind;
+
+        const header = document.createElement('button');
+        header.type = 'button';
+        header.className = 'files-group-head';
+        header.setAttribute('aria-expanded', String(!collapsed));
+        const chevron = document.createElementNS(SVG_NS, 'svg');
+        chevron.setAttribute('viewBox', '0 0 16 16');
+        chevron.setAttribute('aria-hidden', 'true');
+        chevron.setAttribute('class', 'files-group-chevron');
+        const chevronPath = document.createElementNS(SVG_NS, 'path');
+        chevronPath.setAttribute('d', 'm4 6 4 4 4-4');
+        chevron.appendChild(chevronPath);
+        const label = document.createElement('span');
+        label.className = 'files-group-name';
+        label.textContent = GROUP_LABELS[kind] || kind;
+        const count = document.createElement('span');
+        count.className = 'files-group-count';
+        count.textContent = String(groupEntries.length);
+        header.append(chevron, label, count);
+        header.addEventListener('click', () => toggleGroupCollapsed(kind));
+        section.appendChild(header);
+
+        if (!collapsed) {
+          const grid = document.createElement('div');
+          grid.className = 'files-group-grid';
+          // Each expanded group gets its own 3 x 4 tray (loadedCount per group).
+          for (const item of groupEntries.slice(0, loadedCount)) {
+            grid.appendChild(createTileElement(item));
+            shownItems.push(item);
+          }
+          section.appendChild(grid);
+        }
+        fragment.appendChild(section);
+      }
+      el.filesList.appendChild(fragment);
+    } else if (entries.length > 0) {
+      const fragment = document.createDocumentFragment();
+      for (const item of entries) {
+        fragment.appendChild(createTileElement(item));
+        shownItems.push(item);
+      }
+      el.filesList.appendChild(fragment);
+    }
+
+    if (requestThumbs && shownItems.length > 0) requestThumbnails(shownItems);
   }
 
   function applyThumbnails(paths) {
@@ -814,24 +925,27 @@
     el.sortSecondary.value = sortSecondary;
 
     const all = Array.isArray(current.entries) ? current.entries : [];
-    const entries = sortedEntries();
-    const total = entries.length;
-    if (reset) loadedCount = Math.min(BATCH_SIZE, total);
-    if (loadedCount <= 0) loadedCount = Math.min(BATCH_SIZE, total);
-    if (loadedCount > total) loadedCount = total;
+    const filtered = sortedEntries();
+    const active = activeEntries();
+    const totalFiltered = filtered.length;
+    const totalActive = active.length;
+    const grouped = isGrouped();
+    if (reset) loadedCount = BATCH_SIZE;
+    if (loadedCount <= 0) loadedCount = BATCH_SIZE;
+    if (!grouped && reset) loadedCount = Math.min(BATCH_SIZE, totalActive);
 
     const filter = query.trim().toLowerCase();
     const folderCount = all.filter((entry) => entry.type === 'folder').length;
     const fileCount = all.length - folderCount;
     if (filter) {
-      setText(el.filesSummary, `${total} of ${all.length} item${all.length === 1 ? '' : 's'}`);
+      setText(el.filesSummary, `${totalFiltered} of ${all.length} item${all.length === 1 ? '' : 's'}`);
     } else {
       setText(el.filesSummary, `${folderCount} folder${folderCount === 1 ? '' : 's'} · ${fileCount} file${fileCount === 1 ? '' : 's'}`);
     }
 
     updateSelectionUi();
 
-    if (total === 0) {
+    if (totalFiltered === 0) {
       updatePager(0);
       if (filter) showEmptyState('No matches', 'Try a different filter.');
       else showEmptyState('This folder is empty', 'Nothing to show here.');
@@ -839,8 +953,17 @@
     }
 
     el.filesEmpty.hidden = true;
-    updatePager(total);
-    renderGridTiles(entries.slice(0, loadedCount), { reset: true });
+    if (grouped) {
+      const shownTotal = groupedShownTotal(active, loadedCount);
+      updatePager(totalActive, shownTotal);
+      if (totalActive === 0) {
+        setText(el.pageInfo, 'All groups collapsed');
+        el.pageInfo.title = 'All groups collapsed';
+      }
+    } else {
+      updatePager(totalActive);
+    }
+    renderGridTiles(visibleEntries(), { reset: true });
     scheduleSentinelCheck();
   }
 
@@ -1027,6 +1150,9 @@
     const seq = viewerState.seq;
 
     resetViewerMedia();
+    const isVideo = entry.kind === 'video';
+    el.viewerOverlay.classList.toggle('is-video', isVideo);
+    el.viewerMedia.classList.toggle('kind-video', isVideo);
     setText(el.viewerName, entry.name);
     setText(el.viewerSubtitle, kindLabel(entry.kind));
     el.viewerLoading.hidden = false;
@@ -1144,6 +1270,8 @@
     viewerState.returnFocus = null;
     resetViewerMedia();
     el.viewerOverlay.hidden = true;
+    el.viewerOverlay.classList.remove('is-video');
+    el.viewerMedia.classList.remove('kind-video');
     updateViewerNav();
     updateFullscreenUi();
     if (restore) restoreFocus(focus);

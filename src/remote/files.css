@@ -458,11 +458,85 @@
   white-space: nowrap;
 }
 
-/* 4 x 4 thumbnail tray ------------------------------------------------------- */
+/* 3 x 4 thumbnail tray (larger tiles) --------------------------------------- */
 
 .files-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-content: start;
+}
+
+.files-grid.is-grouped {
+  display: block;
+}
+
+.files-group {
+  margin-bottom: 12px;
+}
+
+.files-group:last-child {
+  margin-bottom: 0;
+}
+
+.files-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 36px;
+  margin-bottom: 7px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.files-group-head:active {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.files-group-chevron {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+
+.files-group.is-collapsed .files-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.files-group-name {
+  color: #eef2fa;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.files-group-count {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.files-group-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   align-content: start;
 }
@@ -515,11 +589,11 @@
 }
 
 .files-tile-preview svg {
-  width: 56px;
-  height: 56px;
+  width: 72px;
+  height: 72px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.45;
+  stroke-width: 1.4;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -564,11 +638,11 @@
   bottom: 0;
   left: 0;
   z-index: 2;
-  padding: 24px 7px 6px;
+  padding: 28px 8px 7px;
   overflow: hidden;
   background: linear-gradient(180deg, rgba(5, 8, 14, 0), rgba(5, 8, 14, 0.92));
   color: #f1f5fc;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1.2;
   text-overflow: ellipsis;
@@ -578,40 +652,40 @@
 
 .files-tile-play {
   position: absolute;
-  bottom: 28px;
-  left: 7px;
+  bottom: 32px;
+  left: 8px;
   z-index: 3;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 25px;
-  height: 25px;
+  width: 28px;
+  height: 28px;
   padding-left: 2px;
   border-radius: 50%;
   background: rgba(5, 8, 14, 0.7);
   color: #ffffff;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1;
   backdrop-filter: blur(3px);
 }
 
 .files-tile-more {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 6px;
+  right: 6px;
   z-index: 4;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
   border-radius: 9px;
   background: rgba(5, 8, 14, 0.68);
   color: #dce4f2;
   font-family: inherit;
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
@@ -628,19 +702,19 @@
 
 .files-tile-check {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: 7px;
+  left: 7px;
   z-index: 4;
   display: none;
   align-items: center;
   justify-content: center;
-  width: 23px;
-  height: 23px;
+  width: 26px;
+  height: 26px;
   border: 1.5px solid rgba(255, 255, 255, 0.75);
   border-radius: 50%;
   background: rgba(5, 8, 14, 0.45);
   color: #161006;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
   line-height: 1;
 }
@@ -1055,6 +1129,50 @@
   right: max(12px, env(safe-area-inset-right));
   bottom: calc(12px + env(safe-area-inset-bottom));
   z-index: 14;
+}
+
+/* Video files have native controls (including the playback-speed button) at
+   the bottom of the video. Move our fullscreen icon to the top-right so it
+   never covers the native controls, and in immersive mode put Prev/Next in a
+   static bar below the video instead of over its controls. */
+.files-viewer-media.kind-video .files-viewer-fullscreen-btn {
+  top: 10px;
+  right: 10px;
+  bottom: auto;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-media.kind-video .files-viewer-fullscreen-btn {
+  position: absolute;
+  top: calc(10px + env(safe-area-inset-top));
+  right: max(10px, env(safe-area-inset-right));
+  bottom: auto;
+}
+
+#files-viewer-overlay.is-immersive.is-video .files-viewer-media {
+  flex: 1 1 auto;
+  justify-content: center;
+  height: auto;
+  min-height: 0;
+}
+
+#files-viewer-overlay.is-immersive.is-video .files-viewer-video {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: 100%;
+  border-radius: 0;
+  background: #000000;
+}
+
+#files-viewer-overlay.is-immersive.is-video .files-viewer-foot {
+  position: static;
+  background: rgba(5, 7, 12, 0.96);
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+}
+
+#files-viewer-overlay.is-immersive.is-video .files-viewer-nav {
+  margin-bottom: 0;
 }
 
 .files-viewer-loading,
