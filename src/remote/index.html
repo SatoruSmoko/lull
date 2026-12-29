@@ -70,59 +70,6 @@
         </div>
       </header>
 
-      <nav class="view-switch" role="tablist" aria-label="Lull views">
-        <button
-          id="m-tab-timer"
-          class="view-tab is-active"
-          type="button"
-          role="tab"
-          aria-selected="true"
-          aria-controls="timer-view"
-        >
-          Timer
-        </button>
-        <button
-          id="m-tab-apps"
-          class="view-tab"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="apps-view"
-        >
-          Desktop
-        </button>
-        <button
-          id="m-tab-files"
-          class="view-tab"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="files-view"
-        >
-          Files
-        </button>
-        <button
-          id="m-tab-processes"
-          class="view-tab"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="process-view"
-        >
-          Processes
-        </button>
-        <button
-          id="m-tab-mouse"
-          class="view-tab"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="mouse-view"
-        >
-          Mouse
-        </button>
-      </nav>
-
       <main class="content" id="timer-view" role="tabpanel" aria-labelledby="m-tab-timer">
         <div class="status-row" aria-label="Status">
           <span class="chip chip-awake">
@@ -311,8 +258,6 @@
       </main>
 
       <main class="files-view" id="files-view" role="tabpanel" aria-labelledby="m-tab-files" hidden>
-        <div class="files-roots" id="files-roots" aria-label="Quick folders"></div>
-
         <div class="files-toolbar">
           <button class="icon-btn" id="files-up" type="button" title="Up one folder" aria-label="Up one folder">
             <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -328,68 +273,32 @@
           </button>
         </div>
 
-        <label class="process-search files-search">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="7" cy="7" r="4.4" />
-            <path d="M10.4 10.4L14 14" />
-          </svg>
-          <input
-            id="files-search"
-            type="search"
-            placeholder="Filter this folder…"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Filter files in this folder"
-          />
-        </label>
-
-        <div class="files-controls">
-          <label class="files-sort-wrap" for="files-sort">
-            <span class="files-sort-label">Sort</span>
-            <select id="files-sort" class="files-sort" aria-label="Sort files by">
-              <option value="name-asc">Name A–Z</option>
-              <option value="name-desc">Name Z–A</option>
-              <option value="date-desc">Newest</option>
-              <option value="date-asc">Oldest</option>
-              <option value="type-asc">Type</option>
-              <option value="size-desc">Largest</option>
-              <option value="size-asc">Smallest</option>
-            </select>
+        <div class="files-search-row" id="files-search-row" hidden>
+          <label class="process-search files-search">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.4" />
+              <path d="M10.4 10.4L14 14" />
+            </svg>
+            <input
+              id="files-search"
+              type="search"
+              placeholder="Filter this folder…"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Filter files in this folder"
+            />
           </label>
-          <label class="files-sort-wrap" for="files-sort-secondary">
-            <span class="files-sort-label">Then</span>
-            <select id="files-sort-secondary" class="files-sort" aria-label="Then sort files by">
-              <option value="none">None</option>
-              <option value="name-asc">Name A–Z</option>
-              <option value="name-desc">Name Z–A</option>
-              <option value="date-desc">Newest</option>
-              <option value="date-asc">Oldest</option>
-              <option value="type-asc">Type</option>
-              <option value="size-desc">Largest</option>
-              <option value="size-asc">Smallest</option>
-            </select>
-          </label>
-          <button class="files-select-btn" id="files-select" type="button" aria-pressed="false">Select</button>
-        </div>
-
-        <div class="files-selection-bar" id="files-selection-bar" hidden>
-          <span class="files-selection-count" id="files-selection-count">0 images selected</span>
-          <div class="files-selection-actions">
-            <button class="files-select-action" id="files-selection-open" type="button" disabled>Open images</button>
-            <button class="files-select-action files-select-cancel" id="files-selection-cancel" type="button">Cancel</button>
-          </div>
-        </div>
-
-        <div class="files-pager" id="files-pager">
-          <span class="files-page-info" id="files-page-info">Loading…</span>
-        </div>
-
-        <div class="process-meta files-meta">
-          <span id="files-summary">Loading…</span>
-          <span id="files-truncated" hidden></span>
+          <button class="files-filter-clear" id="files-filter-clear" type="button" aria-label="Close filter" title="Close filter">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
         </div>
 
         <div class="files-scroll" id="files-scroll">
+          <div class="files-pager" id="files-pager">
+            <span class="files-page-info" id="files-page-info">Loading…</span>
+          </div>
           <div class="files-grid" id="files-list" role="list"></div>
           <div class="files-empty" id="files-empty" hidden>
             <div class="files-empty-title" id="files-empty-title">This folder is empty</div>
@@ -401,9 +310,46 @@
         </div>
 
         <p class="process-error files-error" id="files-error" role="alert" hidden></p>
+
+        <div class="files-selection-bar" id="files-selection-bar" hidden>
+          <span class="files-selection-count" id="files-selection-count">0 images selected</span>
+          <div class="files-selection-actions">
+            <button class="files-select-action" id="files-selection-open" type="button" disabled>Open images</button>
+            <button class="files-select-action files-select-cancel" id="files-selection-cancel" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <nav class="files-dock" aria-label="Files controls">
+          <button class="files-dock-btn" id="files-dock-folders" type="button" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 6.5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            <span class="files-dock-label">Folders</span>
+          </button>
+          <button class="files-dock-btn" id="files-dock-filter" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 5h16l-6 7.5V18l-4 1.5v-7z" />
+            </svg>
+            <span class="files-dock-label">Filter</span>
+          </button>
+          <button class="files-dock-btn files-dock-sort-btn" id="files-dock-sort" type="button" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7h9M4 12h6M4 17h3M17 5v14m0 0-3-3m3 3 3-3" />
+            </svg>
+            <span class="files-dock-label">Sort</span>
+            <span class="files-dock-sub" id="files-dock-sort-summary">Name A–Z</span>
+          </button>
+          <button class="files-dock-btn" id="files-select" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="3" />
+              <path d="m8 12.2 2.7 2.7 5.3-5.6" />
+            </svg>
+            <span class="files-dock-label" id="files-dock-select-label">Select</span>
+          </button>
+        </nav>
       </main>
 
-      <main class="process-view" id="process-view" role="tabpanel" aria-labelledby="m-tab-processes" hidden>
+            <main class="process-view" id="process-view" role="tabpanel" aria-labelledby="m-tab-processes" hidden>
         <div class="process-toolbar">
           <label class="process-search">
             <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -509,6 +455,59 @@
           </div>
         </section>
       </main>
+
+      <nav class="view-switch" role="tablist" aria-label="Lull views">
+        <button
+          id="m-tab-timer"
+          class="view-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="timer-view"
+        >
+          Timer
+        </button>
+        <button
+          id="m-tab-apps"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="apps-view"
+        >
+          Desktop
+        </button>
+        <button
+          id="m-tab-files"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="files-view"
+        >
+          Files
+        </button>
+        <button
+          id="m-tab-processes"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="process-view"
+        >
+          Processes
+        </button>
+        <button
+          id="m-tab-mouse"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="mouse-view"
+        >
+          Mouse
+        </button>
+      </nav>
     </div>
 
     <div class="detail-overlay" id="detail-overlay" hidden>
@@ -592,6 +591,79 @@
         <footer class="screen-foot">
           <button class="btn btn-ghost" id="screen-close-btn" type="button">Close</button>
           <button class="btn btn-primary" id="screen-refresh-btn" type="button">Refresh</button>
+        </footer>
+      </section>
+    </div>
+
+    <div class="detail-overlay files-overlay" id="files-folders-overlay" hidden>
+      <section class="detail-sheet files-sheet files-form-sheet" role="dialog" aria-modal="true" aria-labelledby="files-folders-title">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="files-folders-title">Folders</h2>
+            <p id="files-folders-subtitle">Jump to a quick folder or drive</p>
+          </div>
+          <button class="detail-close" id="files-folders-close" type="button" aria-label="Close folders" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+        <div class="files-folders-sheet-body">
+          <div class="files-roots files-roots-sheet" id="files-folders-roots" aria-label="Quick folders"></div>
+        </div>
+        <footer class="detail-foot">
+          <div class="detail-actions">
+            <button class="btn btn-primary" id="files-folders-done" type="button">Done</button>
+          </div>
+        </footer>
+      </section>
+    </div>
+
+    <div class="detail-overlay files-overlay" id="files-sort-overlay" hidden>
+      <section class="detail-sheet files-sheet files-form-sheet" role="dialog" aria-modal="true" aria-labelledby="files-sort-title">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="files-sort-title">Sort files</h2>
+            <p id="files-sort-subtitle">Combine two levels, e.g. Type then Newest</p>
+          </div>
+          <button class="detail-close" id="files-sort-close" type="button" aria-label="Close sort" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+        <div class="files-sort-sheet-body">
+          <label class="files-sort-field" for="files-sort">
+            <span class="files-sort-field-label">Sort by</span>
+            <select id="files-sort" class="files-sheet-select" aria-label="Sort files by">
+              <option value="name-asc">Name A–Z</option>
+              <option value="name-desc">Name Z–A</option>
+              <option value="date-desc">Newest first</option>
+              <option value="date-asc">Oldest first</option>
+              <option value="type-asc">Type</option>
+              <option value="size-desc">Largest first</option>
+              <option value="size-asc">Smallest first</option>
+            </select>
+          </label>
+          <label class="files-sort-field" for="files-sort-secondary">
+            <span class="files-sort-field-label">Then by</span>
+            <select id="files-sort-secondary" class="files-sheet-select" aria-label="Then sort files by">
+              <option value="none">None</option>
+              <option value="name-asc">Name A–Z</option>
+              <option value="name-desc">Name Z–A</option>
+              <option value="date-desc">Newest first</option>
+              <option value="date-asc">Oldest first</option>
+              <option value="type-asc">Type</option>
+              <option value="size-desc">Largest first</option>
+              <option value="size-asc">Smallest first</option>
+            </select>
+          </label>
+          <p class="files-sort-hint">Folders always stay first. When both levels tie, files fall back to name A–Z.</p>
+        </div>
+        <footer class="detail-foot">
+          <div class="detail-actions">
+            <button class="btn btn-primary" id="files-sort-done" type="button">Done</button>
+          </div>
         </footer>
       </section>
     </div>

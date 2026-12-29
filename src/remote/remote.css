@@ -856,7 +856,7 @@ html[data-mode="paused"] .dial-sub {
   gap: 2px;
   width: fit-content;
   max-width: calc(100vw - 24px);
-  margin: 4px auto 0;
+  margin: 5px auto 0;
   padding: 3px;
   overflow-x: auto;
   border: 1px solid var(--border);

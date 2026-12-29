@@ -52,11 +52,16 @@
 
   const el = {};
   const ids = [
-    'files-view', 'files-roots', 'files-up', 'files-location', 'files-refresh', 'files-search',
-    'files-sort', 'files-sort-secondary', 'files-select', 'files-selection-bar', 'files-selection-count',
-    'files-selection-open', 'files-selection-cancel', 'files-page-info', 'files-summary',
-    'files-truncated', 'files-scroll', 'files-list', 'files-empty', 'files-empty-title',
-    'files-empty-sub', 'files-error', 'files-sentinel', 'files-sentinel-text',
+    'files-view', 'files-up', 'files-location', 'files-refresh', 'files-search',
+    'files-search-row', 'files-filter-clear', 'files-sort', 'files-sort-secondary',
+    'files-select', 'files-selection-bar', 'files-selection-count', 'files-selection-open',
+    'files-selection-cancel', 'files-page-info', 'files-summary', 'files-truncated',
+    'files-scroll', 'files-list', 'files-empty', 'files-empty-title', 'files-empty-sub',
+    'files-error', 'files-sentinel', 'files-sentinel-text',
+    'files-dock-folders', 'files-dock-filter', 'files-dock-sort', 'files-dock-sort-summary',
+    'files-dock-select-label',
+    'files-folders-overlay', 'files-folders-close', 'files-folders-done', 'files-folders-roots',
+    'files-sort-overlay', 'files-sort-close', 'files-sort-done',
     'files-actions-overlay', 'files-actions-title', 'files-actions-subtitle', 'files-actions-close',
     'files-actions-rename', 'files-actions-move', 'files-actions-cancel',
     'files-viewer-overlay', 'files-viewer-name', 'files-viewer-subtitle', 'files-viewer-close',
@@ -370,8 +375,32 @@
     }
   }
 
+  const SORT_LABELS = {
+    'name-asc': 'Name A–Z',
+    'name-desc': 'Name Z–A',
+    'date-desc': 'Newest',
+    'date-asc': 'Oldest',
+    'type-asc': 'Type',
+    'size-desc': 'Largest',
+    'size-asc': 'Smallest',
+  };
+
+  function sortSummaryText() {
+    const primary = SORT_LABELS[sortOption] || SORT_LABELS['name-asc'];
+    if (sortSecondary === 'none') return primary;
+    return `${primary} → ${SORT_LABELS[sortSecondary] || ''}`.trim();
+  }
+
+  function updateSortDock() {
+    if (!el.dockSortSummary) return;
+    const summary = sortSummaryText();
+    setText(el.dockSortSummary, summary);
+    el.dockSort.title = `Sort: ${summary}`;
+  }
+
   function renderMainRoots() {
-    renderRoots(el.roots, current ? current.path : null, (rootPath) => {
+    renderRoots(el.foldersRoots, current ? current.path : null, (rootPath) => {
+      closeFoldersSheet();
       loadDirectory(rootPath);
     });
   }
@@ -387,7 +416,6 @@
     setText(el.filesEmptySub, '');
     setText(el.filesSummary, 'Loading…');
     setText(el.pageInfo, 'Loading…');
-    el.filesTruncated.hidden = true;
     el.sentinel.hidden = true;
     updateSelectionUi();
   }
@@ -406,7 +434,7 @@
     el.selectionBar.hidden = !selectMode;
     el.select.classList.toggle('is-active', selectMode);
     el.select.setAttribute('aria-pressed', String(selectMode));
-    setText(el.select, selectMode ? 'Done' : 'Select');
+    setText(el.dockSelectLabel, selectMode ? 'Done' : 'Select');
 
     const count = selected.size;
     setText(el.selectionCount, `${count} image${count === 1 ? '' : 's'} selected`);
@@ -420,6 +448,44 @@
     selectMode = next;
     selected.clear();
     renderList({ reset: false });
+  }
+
+  function openFoldersSheet() {
+    renderMainRoots();
+    el.foldersOverlay.hidden = false;
+  }
+
+  function closeFoldersSheet() {
+    el.foldersOverlay.hidden = true;
+  }
+
+  function openSortSheet() {
+    el.sort.value = sortOption;
+    el.sortSecondary.value = sortSecondary;
+    updateSortDock();
+    el.sortOverlay.hidden = false;
+  }
+
+  function closeSortSheet() {
+    el.sortOverlay.hidden = true;
+  }
+
+  function setFilterOpen(open, { focus = true } = {}) {
+    const next = Boolean(open);
+    el.searchRow.hidden = !next;
+    el.dockFilter.classList.toggle('is-active', next);
+    el.dockFilter.setAttribute('aria-pressed', String(next));
+    if (next) {
+      if (focus) {
+        try { el.search.focus(); } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (query) {
+      query = '';
+      el.search.value = '';
+      renderList();
+    }
   }
 
   function toggleSelected(path) {
@@ -489,7 +555,10 @@
     showListLoading('Loading folders…');
     el.filesLocation.textContent = 'Loading…';
     el.filesUp.disabled = true;
-    renderRoots(el.roots, null, (rootPath) => loadDirectory(rootPath));
+    renderRoots(el.foldersRoots, null, (rootPath) => {
+      closeFoldersSheet();
+      loadDirectory(rootPath);
+    });
 
     const seq = ++loadSeq;
     const res = await ctx.apiFetch('/api/files/roots');
@@ -503,7 +572,10 @@
     }
 
     roots = res.data && Array.isArray(res.data.roots) ? res.data.roots : [];
-    renderRoots(el.roots, null, (rootPath) => loadDirectory(rootPath));
+    renderRoots(el.foldersRoots, null, (rootPath) => {
+      closeFoldersSheet();
+      loadDirectory(rootPath);
+    });
     if (roots.length === 0) {
       showEmptyState('No folders found', 'No quick folders or drives are available.');
       return;
@@ -539,6 +611,9 @@
     current = res.data;
     query = '';
     el.filesSearch.value = '';
+    el.searchRow.hidden = true;
+    el.dockFilter.classList.remove('is-active');
+    el.dockFilter.setAttribute('aria-pressed', 'false');
     loadedCount = 0;
     loadingMore = false;
     selectMode = false;
@@ -752,14 +827,6 @@
       setText(el.filesSummary, `${total} of ${all.length} item${all.length === 1 ? '' : 's'}`);
     } else {
       setText(el.filesSummary, `${folderCount} folder${folderCount === 1 ? '' : 's'} · ${fileCount} file${fileCount === 1 ? '' : 's'}`);
-    }
-
-    if (current.truncated) {
-      el.filesTruncated.hidden = false;
-      setText(el.filesTruncated, `Showing first ${all.length} of ${current.total} items`);
-    } else {
-      el.filesTruncated.hidden = true;
-      setText(el.filesTruncated, '');
     }
 
     updateSelectionUi();
@@ -1401,6 +1468,16 @@
       closeActions();
       return true;
     }
+    if (!el.foldersOverlay.hidden) {
+      event.preventDefault();
+      closeFoldersSheet();
+      return true;
+    }
+    if (!el.sortOverlay.hidden) {
+      event.preventDefault();
+      closeSortSheet();
+      return true;
+    }
     if (viewerState.open && viewerState.immersiveFallback) {
       event.preventDefault();
       viewerState.immersiveFallback = false;
@@ -1432,6 +1509,7 @@
       const next = el.sort.value;
       sortOption = SORT_VALUES.has(next) ? next : 'name-asc';
       storeSort(sortOption);
+      updateSortDock();
       renderList();
       el.filesScroll.scrollTop = 0;
     });
@@ -1439,12 +1517,33 @@
       const next = el.sortSecondary.value;
       sortSecondary = SECONDARY_SORT_VALUES.has(next) ? next : 'none';
       storeSecondarySort(sortSecondary);
+      updateSortDock();
       renderList();
       el.filesScroll.scrollTop = 0;
     });
     el.select.addEventListener('click', () => toggleSelectMode());
     el.selectionCancel.addEventListener('click', () => toggleSelectMode(false));
     el.selectionOpen.addEventListener('click', openSelectedImages);
+
+    // Bottom Files dock and its sheets.
+    el.dockFolders.addEventListener('click', openFoldersSheet);
+    el.dockFilter.addEventListener('click', () => setFilterOpen(el.searchRow.hidden));
+    el.dockSort.addEventListener('click', openSortSheet);
+    el.filterClear.addEventListener('click', () => setFilterOpen(false));
+
+    // Folders sheet.
+    el.foldersClose.addEventListener('click', closeFoldersSheet);
+    el.foldersDone.addEventListener('click', closeFoldersSheet);
+    el.foldersOverlay.addEventListener('click', (event) => {
+      if (event.target === el.foldersOverlay) closeFoldersSheet();
+    });
+
+    // Sort sheet.
+    el.sortClose.addEventListener('click', closeSortSheet);
+    el.sortDone.addEventListener('click', closeSortSheet);
+    el.sortOverlay.addEventListener('click', (event) => {
+      if (event.target === el.sortOverlay) closeSortSheet();
+    });
 
     // Infinite tray loading: load the next 4 x 4 batch when the bottom of
     // the shown items nears (plus a plain scroll fallback).
@@ -1530,6 +1629,8 @@
     initialized = true;
     el.sort.value = sortOption;
     el.sortSecondary.value = sortSecondary;
+    updateSortDock();
+    setFilterOpen(false, { focus: false });
     wireEvents();
   }
 
