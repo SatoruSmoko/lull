@@ -21,6 +21,7 @@ const processManager = require('./processes');
 const { createAppManager } = require('./apps');
 const { createInputController } = require('./input');
 const { createFileManager } = require('./files');
+const { createDisplayStateMonitor } = require('./display-state');
 
 const APP_NAME = 'Lull';
 const MAX_SECONDS = 24 * 60 * 60;
@@ -36,6 +37,7 @@ let remoteStartPromise = null;
 let cloudAgent = null;
 let appManager = null;
 let fileManager = null;
+let displayStateMonitor = null;
 let cloudQrCache = { text: null, dataUrl: null };
 let isQuitting = false;
 let execBlockerId = null;
@@ -56,6 +58,8 @@ const state = {
   remainingMs: 0,
   endAt: null,
   error: null,
+  displayState: 'unknown', // reported by DisplayState.exe: 'on' | 'off' | 'dimmed'
+  displayStateAt: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -136,7 +140,16 @@ function publicState() {
     remainingMs: remainingMs(),
     endAt: state.endAt,
     error: state.error,
+    displayState: state.displayState,
+    displayStateAt: state.displayStateAt,
   };
+}
+
+function handleDisplayStateChange(displayState, reportedAt) {
+  if (state.displayState === displayState && state.displayStateAt === reportedAt) return;
+  state.displayState = displayState;
+  state.displayStateAt = reportedAt;
+  publish();
 }
 
 function publish() {
@@ -445,6 +458,18 @@ function updateTray(snapshot) {
   const clock = formatClock(left);
   const items = [{ label: 'Open Lull', click: showWindow }, { type: 'separator' }];
 
+  const reportedDisplay = snapshot.displayState;
+  const displayText =
+    reportedDisplay === 'on'
+      ? 'Displays on'
+      : reportedDisplay === 'dimmed'
+        ? 'Displays dimmed'
+        : reportedDisplay === 'off'
+          ? 'Displays off'
+          : snapshot.mode === 'off'
+            ? 'Displays off'
+            : null;
+
   if (snapshot.mode === 'running') {
     items.push({ label: `Displays off in ${clock}`, enabled: false });
     items.push({ label: 'Pause timer', click: pauseTimer });
@@ -454,9 +479,15 @@ function updateTray(snapshot) {
     items.push({ label: 'Resume timer', click: resumeTimer });
     items.push({ label: 'Cancel timer', click: cancelTimer });
   } else if (snapshot.mode === 'off') {
-    items.push({ label: 'Displays off · PC awake', enabled: false });
+    items.push({
+      label: displayText ? `${displayText} · PC awake` : 'Lull mode · PC awake',
+      enabled: false,
+    });
   } else {
-    items.push({ label: 'No timer set · PC awake', enabled: false });
+    items.push({
+      label: displayText ? `No timer set · ${displayText.toLowerCase()}` : 'No timer set · PC awake',
+      enabled: false,
+    });
   }
 
   items.push({ type: 'separator' });
@@ -469,8 +500,21 @@ function updateTray(snapshot) {
   let tooltip;
   if (snapshot.mode === 'running') tooltip = `Lull — displays off in ${clock}`;
   else if (snapshot.mode === 'paused') tooltip = `Lull — timer paused (${clock} left)`;
-  else if (snapshot.mode === 'off') tooltip = 'Lull — displays off, PC staying awake';
-  else tooltip = 'Lull — PC staying awake';
+  else if (snapshot.mode === 'off') {
+    tooltip =
+      reportedDisplay === 'on'
+        ? 'Lull — displays on, PC staying awake'
+        : reportedDisplay === 'dimmed'
+          ? 'Lull — displays dimmed, PC staying awake'
+          : 'Lull — displays off, PC staying awake';
+  } else {
+    tooltip =
+      reportedDisplay === 'off'
+        ? 'Lull — displays off, PC staying awake'
+        : reportedDisplay === 'dimmed'
+          ? 'Lull — displays dimmed, PC staying awake'
+          : 'Lull — PC staying awake';
+  }
   tray.setToolTip(tooltip);
 }
 
@@ -776,6 +820,11 @@ function init() {
   registerIpc();
   createWindow();
   createTray();
+  displayStateMonitor = createDisplayStateMonitor({
+    log: console,
+    onChange: handleDisplayStateChange,
+  });
+  displayStateMonitor.start();
   setupRemoteServer();
   setupCloudAgent();
 
@@ -796,6 +845,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on('before-quit', () => {
   isQuitting = true;
   stopTicking();
+  if (displayStateMonitor) displayStateMonitor.stop();
   inputController.stop();
   if (remoteControl) remoteControl.stop();
   if (cloudAgent) cloudAgent.stop();

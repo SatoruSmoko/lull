@@ -175,12 +175,18 @@ function sanitizeState(raw) {
   const mode = modes.has(raw.mode) ? raw.mode : 'idle';
   const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
   const endAt = raw.endAt === null || raw.endAt === undefined ? null : Number(raw.endAt);
+  const displayStates = new Set(['on', 'off', 'dimmed', 'unknown']);
+  const displayState = displayStates.has(raw.displayState) ? raw.displayState : 'unknown';
+  const displayStateAt =
+    typeof raw.displayStateAt === 'string' ? raw.displayStateAt.slice(0, 64) : null;
   return {
     mode,
     totalMs: Math.max(0, num(raw.totalMs)),
     remainingMs: Math.max(0, num(raw.remainingMs)),
     endAt: Number.isFinite(endAt) ? endAt : null,
     error: typeof raw.error === 'string' ? raw.error.slice(0, 500) : null,
+    displayState,
+    displayStateAt,
   };
 }
 

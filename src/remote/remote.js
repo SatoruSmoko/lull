@@ -259,7 +259,16 @@ function captionFor(state) {
     case 'paused':
       return 'Paused. Your PC stays awake while the displays follow their normal timeout.';
     case 'off':
-      return 'Lull mode: displays are off and your PC stays awake.';
+      if (state.displayState === 'on') {
+        return 'Lull mode: the displays are on right now. Your PC stays awake.';
+      }
+      if (state.displayState === 'dimmed') {
+        return 'Lull mode: the displays are dimmed. Your PC stays awake.';
+      }
+      if (state.displayState === 'off') {
+        return 'Lull mode: displays are off and your PC stays awake.';
+      }
+      return 'Lull mode: displays off requested; your PC stays awake.';
     default:
       return 'Pick a duration and Lull will turn your displays off when the timer ends.';
   }
@@ -342,8 +351,15 @@ function render(state) {
   const running = mode === 'running';
   const paused = mode === 'paused';
   const off = mode === 'off';
+  const reportedDisplay = state.displayState || 'unknown';
+  const hasDisplayReport = reportedDisplay === 'on' || reportedDisplay === 'off' || reportedDisplay === 'dimmed';
+  // Follow the real Windows display report when available; fall back to the
+  // commanded mode only while the helper has not reported yet.
+  const displaysOff = hasDisplayReport ? reportedDisplay === 'off' : off;
+  const displaysDimmed = hasDisplayReport && reportedDisplay === 'dimmed';
 
   els.root.dataset.mode = mode;
+  els.root.dataset.display = reportedDisplay;
 
   if (state.error) {
     if (state.error !== lastErrorSeen) {
@@ -354,8 +370,9 @@ function render(state) {
     lastErrorSeen = null;
   }
 
-  els.chipDisplay.classList.toggle('is-off', off);
-  setText(els.chipDisplayLabel, off ? 'Displays off' : 'Displays on');
+  els.chipDisplay.classList.toggle('is-off', displaysOff);
+  els.chipDisplay.classList.toggle('is-dimmed', displaysDimmed);
+  setText(els.chipDisplayLabel, displaysOff ? 'Displays off' : displaysDimmed ? 'Displays dimmed' : 'Displays on');
 
   els.ringProgress.style.strokeDasharray = String(RING_CIRCUMFERENCE);
   let fraction = 0;
@@ -375,10 +392,14 @@ function render(state) {
     setText(els.dialSub, running ? 'until displays sleep' : 'paused');
   } else if (off) {
     setText(els.dialState, 'Lull mode');
-    setText(els.dialSub, 'Displays off · PC awake');
+    if (displaysOff) setText(els.dialSub, 'Displays off · PC awake');
+    else if (displaysDimmed) setText(els.dialSub, 'Displays dimmed · PC awake');
+    else setText(els.dialSub, 'Displays on · PC awake');
   } else {
     setText(els.dialState, 'No timer set');
-    setText(els.dialSub, 'Displays are on');
+    if (displaysOff) setText(els.dialSub, 'Displays off');
+    else if (displaysDimmed) setText(els.dialSub, 'Displays are dimmed');
+    else setText(els.dialSub, 'Displays are on');
   }
 
   setText(els.caption, captionFor(state));

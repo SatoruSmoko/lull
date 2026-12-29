@@ -10,6 +10,7 @@ Think of it as a screen sleep timer, not a PC sleep timer. It also has a phone r
 - **Keeps the PC awake** — while Lull is open, it holds a Windows execution power request so Windows will not automatically sleep from inactivity. Your local servers keep serving even after the displays go dark.
 - **Keeps displays on during the countdown** — while a timer is running, Lull also holds a display power request so the monitors stay on until the timer actually ends.
 - **Turns monitors off at zero and enters Lull mode** — releases the display request, asks Windows to power down the monitors (`WM_SYSCOMMAND` / `SC_MONITORPOWER`), and keeps the execution request held.
+- **Real display-state sensing** — Lull's native `DisplayState.exe` helper subscribes to Windows' console display power notifications (`GUID_CONSOLE_DISPLAY_STATE`) and reports **on**, **off**, or **dimmed**, including the current state as soon as it registers. The desktop window, tray tooltip, and phone remote show the reported state (and update live if the monitors sleep/wake on their own); only if the helper is unavailable do they fall back to the commanded timer state.
 - **Lull mode** — when the timer ends (or you choose **Turn displays off now**), Lull enters Lull mode: displays off, PC awake. Running apps are left alone.
 - **Pause / Resume / +5 min / Cancel** — while a timer is running or paused.
 - **Turn displays off now** — available in the timer view, in the finished state, in the tray menu, and on the phone remote.
@@ -140,7 +141,7 @@ Requirements: Windows 10/11, Node.js 20+ (built with Node 26 / Electron 45).
 ```powershell
 cd O:\Ai\apps\lull
 npm install
-npm run build:helper   # compiles native/DisplayOff.exe, ProcessHelper.exe, InputHelper.exe and AppHelper.exe with Windows' built-in C# compiler
+npm run build:helper   # compiles native/DisplayOff.exe, DisplayState.exe, ProcessHelper.exe, InputHelper.exe and AppHelper.exe with Windows' built-in C# compiler
 npm start
 ```
 
@@ -174,12 +175,14 @@ py scripts/make_icons.py
 | `src/input.js` | Validates phone mouse/keyboard requests and manages the persistent `InputHelper.exe` process, including idle/quit release of held buttons. |
 | `src/apps.js` | Start Menu app catalog from `AppHelper.exe` (cached list + icons), running-app detection, open-first sorting, pinned IDs in `apps.json`, safe launch by app ID, and on-demand desktop snapshot capture. |
 | `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff, and detached raw-byte uploads for Files media streams. |
+| `src/display-state.js` | Main-process wrapper around `DisplayState.exe`: spawns the watcher hidden, parses its JSON display-state reports, exposes the latest reported state, and restarts the helper if it exits unexpectedly. |
 | `relay/server.js` | Dependency-free Render relay: serves the phone web app, pairs phones, bridges commands/state to the desktop agent, issues Files tickets, and pipes `/api/files/content` ranges from agent `/agent/stream/:id` uploads to the phone. |
 | `render.yaml` | Render Blueprint for the `lull-relay` web service. |
 | `src/remote/` | Responsive phone web app (`index.html`, `remote.css`, `remote.js`, `files.css`, `files.js`, `manifest.webmanifest`). |
 | `src/preload.js` | Minimal `contextBridge` API exposed as `window.lull`. |
 | `src/renderer/` | Frameless desktop UI (countdown ring, presets, custom duration, controls, status, footer, Phone pairing panel). |
 | `native/DisplayOff.cs` | Tiny C# helper: no args turns every display off; `--wake` wakes displays; `--check` verifies it runs. |
+| `native/DisplayState.cs` | C# display-state watcher: registers for Windows' `GUID_CONSOLE_DISPLAY_STATE` power notification and writes JSON `on`/`off`/`dimmed` reports to stdout (including the current state on startup); `--check` verifies it runs. |
 | `native/ProcessHelper.cs` | C# process helper (`list`, `detail`, `kill`): samples CPU over ~300 ms, reads .NET process metrics + WMI (command line, parent, owner), checks protected processes, and ends a process by PID. |
 | `native/InputHelper.cs` | C# input helper: reads mouse/keyboard commands from stdin and injects relative mouse moves, buttons, wheel, Unicode text and key combos with `SendInput`. |
 | `native/AppHelper.cs` | C# app helper (`list`, `processes`, `open`, `capture`): enumerates Start Menu shortcuts with icons, snapshots running process names, launches a validated shortcut path, and captures a scaled JPEG snapshot of the virtual desktop. |
@@ -237,6 +240,7 @@ The mouse endpoint accepts relative pointer moves and injects them directly into
 - Process details come from `native/ProcessHelper.exe` (compiled by `npm run build:helper`). CPU % is sampled over ~300 ms and normalised across logical processors like Task Manager. Ending processes owned by another user or an elevated process may fail with “Access is denied” unless Lull runs as administrator.
 - Phone mouse/keyboard input comes from `native/InputHelper.exe`. Relative movements go through the normal Windows pointer-speed/acceleration setting, and text/keys are delivered to the foreground app on the PC. On Windows, input injection from a normal-privilege app may not reach apps running elevated as administrator.
 - Desktop app discovery, running-process snapshots, launching and desktop capture come from `native/AppHelper.exe` (compiled by `npm run build:helper`). The first catalog scan reads Start Menu shortcuts and extracts icons and can take a couple of seconds; Lull caches the catalog and icons in memory and refreshes them in the background. Apps that are not in the Start Menu (for example Store/MSIX-only apps without a shortcut) are not listed, and a pinned app stays saved but is ignored if its shortcut is later removed. Desktop snapshots use GDI `CopyFromScreen` across the DPI-aware virtual screen, scale down to at most 1600 px on the longest side and encode JPEG at decreasing quality to stay under the relay's 2 MB result limit; when displays are off (Lull mode or Windows idle) the capture is typically black, and the mouse cursor is not drawn.
+- **Display state is reported, not guessed.** `native/DisplayState.exe` listens for `PBT_POWERSETTINGCHANGE` / `GUID_CONSOLE_DISPLAY_STATE` and emits `{"event":"display","state":"on|off|dimmed","value":...}` lines. Windows sends the current value immediately when the notification is registered and again on every console display-state change, so waking monitors with the mouse/keyboard or Windows idle sleep immediately updates the desktop chip, dial subtitle, tray tooltip, and phone remote (through LAN state or relay-pushed state; the relay's state sanitizer preserves `displayState`/`displayStateAt`). If the helper is missing or crashes, `src/display-state.js` retries it and the UI temporarily falls back to the timer/Lull mode until a report arrives. This tracks Windows' console display state, not per-monitor DDC/CI power or the monitor's own power button; a monitor powered off at its own switch while Windows still thinks the console is on cannot be distinguished.
 - Lull makes no outbound network requests and sends no telemetry unless the optional cloud relay is configured; then it only talks to your configured Render URL.
 - The Files feature needs **no new native helper and no new npm dependency**: `src/files.js` and `src/files/*` use Node's built-in `fs`, `path`, `crypto`, and streams inside the Electron main process. The phone UI lives in `src/remote/files.js`/`files.css`.
 - Tests for the Files backend use Node's built-in test runner: `node --test tests/*.test.js` from `O:\Ai\apps\lull` (covers path/name rules, listing, range parsing, tickets, download stream metadata, LAN HTTP API, relay JSON parity, remote Range/seek playback, abort cleanup, and the relay's long-upload timeout configuration).

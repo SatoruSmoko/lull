@@ -299,6 +299,12 @@ button {
   opacity: 0.9;
 }
 
+.chip-display.is-dimmed {
+  border-color: rgba(255, 205, 140, 0.22);
+  background: rgba(255, 205, 140, 0.07);
+  color: #ecd1ab;
+}
+
 .chip-display.is-off {
   border-color: rgba(255, 170, 90, 0.24);
   background: rgba(255, 170, 90, 0.08);
