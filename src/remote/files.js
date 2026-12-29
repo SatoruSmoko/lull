@@ -1170,6 +1170,40 @@
     showViewerAt(index, { preserveFocus: true });
   }
 
+  async function prepareMkvForPlayback(path, seq) {
+    for (;;) {
+      if (seq !== viewerState.seq || !viewerState.open) return null;
+      const res = await ctx.apiFetch('/api/files/prepare', {
+        method: 'POST',
+        body: { path },
+      });
+      if (seq !== viewerState.seq || !viewerState.open) return null;
+      if (!res.ok) {
+        showViewerMessage(res.error || "Couldn't prepare this MKV for playback.");
+        return null;
+      }
+      const data = res.data || {};
+      if (data.status === 'ready' && typeof data.path === 'string' && data.path) {
+        return data.path;
+      }
+      if (data.status === 'error') {
+        showViewerMessage(data.error || "Couldn't convert this MKV for playback.");
+        return null;
+      }
+      const progress = Number.isFinite(data.progress)
+        ? Math.max(0, Math.min(99, Math.round(data.progress)))
+        : null;
+      el.viewerLoading.hidden = false;
+      setText(
+        el.viewerLoading,
+        progress === null
+          ? 'Preparing MKV for playback…'
+          : `Preparing MKV for playback… ${progress}%`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 650));
+    }
+  }
+
   function showViewerAt(index, { preserveFocus = false } = {}) {
     if (!viewerState.open) return;
     const gallery = viewerState.gallery;
@@ -1210,7 +1244,15 @@
       }
 
       if (entry.kind === 'image' || entry.kind === 'audio' || entry.kind === 'video' || entry.kind === 'pdf') {
-        const res = await ctx.apiFetch('/api/files/ticket', { method: 'POST', body: { path, download: false } });
+        let mediaPath = path;
+        if (entry.kind === 'video' && /\.mkv$/i.test(entry.name)) {
+          // MKV containers are not reliably playable in phone browsers.
+          // Ask the PC to prepare/cached a browser-friendly MP4 first.
+          const prepared = await prepareMkvForPlayback(path, seq);
+          if (!prepared) return;
+          mediaPath = prepared;
+        }
+        const res = await ctx.apiFetch('/api/files/ticket', { method: 'POST', body: { path: mediaPath, download: false } });
         if (seq !== viewerState.seq || !viewerState.open) return;
         if (!res.ok) {
           showViewerMessage(res.error || 'Could not open this file.');

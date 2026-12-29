@@ -22,6 +22,7 @@ const { createAppManager } = require('./apps');
 const { createInputController } = require('./input');
 const { createFileManager } = require('./files');
 const { createThumbnailService } = require('./thumbnails');
+const { createVideoPreparer } = require('./video-prepare');
 const { createDisplayStateMonitor } = require('./display-state');
 
 const APP_NAME = 'Lull';
@@ -39,6 +40,7 @@ let cloudAgent = null;
 let appManager = null;
 let fileManager = null;
 let thumbnailService = null;
+let videoPreparer = null;
 let displayStateMonitor = null;
 let cloudQrCache = { text: null, dataUrl: null };
 let isQuitting = false;
@@ -578,6 +580,7 @@ function setupRemoteServer() {
       filesRename: (path, name) => fileManager.renameEntry(path, name),
       filesMove: (payload) => fileManager.moveEntry(payload),
       filesThumbnails: (paths) => thumbnailService.getThumbnails(paths),
+      filesPrepare: (path) => videoPreparer.prepare(path),
       filesOpenStream: (path, range, options) => fileManager.openStream(path, range, options),
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
@@ -656,6 +659,7 @@ function setupCloudAgent() {
       filesRename: async (payload) => ({ data: await fileManager.renameEntry(payload.path, payload.name) }),
       filesMove: async (payload) => ({ data: await fileManager.moveEntry(payload) }),
       filesThumbnails: async (payload) => ({ data: await thumbnailService.getThumbnails(payload.paths) }),
+      filesPrepare: async (payload) => ({ data: await videoPreparer.prepare(payload.path) }),
       filesOpenStream: async (payload) => {
         const { meta, stream } = await fileManager.openStream(payload.path, payload.range, {
           head: payload.head === true,
@@ -828,6 +832,10 @@ function init() {
     cacheDir: path.join(app.getPath('userData'), 'thumbnails'),
     log: console,
   });
+  videoPreparer = createVideoPreparer({
+    cacheDir: path.join(app.getPath('userData'), 'transcodes'),
+    log: console,
+  });
   displayStateMonitor = createDisplayStateMonitor({
     log: console,
     onChange: handleDisplayStateChange,
@@ -853,6 +861,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on('before-quit', () => {
   isQuitting = true;
   stopTicking();
+  if (videoPreparer) videoPreparer.stop();
   if (displayStateMonitor) displayStateMonitor.stop();
   inputController.stop();
   if (remoteControl) remoteControl.stop();

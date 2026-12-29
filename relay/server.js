@@ -914,6 +914,19 @@ function createRelayServer({
         );
         return;
       }
+      case '/api/files/prepare': {
+        if (!validPhonePath(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        await runRelayFileCommand(
+          res,
+          'filesPrepare',
+          { path: value.path },
+          'Could not prepare this video.',
+        );
+        return;
+      }
       case '/api/files/ticket': {
         if (!validPhonePath(value.path)) {
           sendJson(res, 400, { ok: false, error: 'path is required.' });

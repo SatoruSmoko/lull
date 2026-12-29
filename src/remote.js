@@ -443,6 +443,18 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
         await runFileAction(res, 'filesThumbnails', [value.paths], 'Could not load file previews.');
         return;
       }
+      case '/api/files/prepare': {
+        if (!isPathValue(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        if (typeof actions.filesPrepare !== 'function') {
+          sendJson(res, 500, { ok: false, error: 'Video preparation is not available.' });
+          return;
+        }
+        await runFileAction(res, 'filesPrepare', [value.path], 'Could not prepare this video.');
+        return;
+      }
       case '/api/files/ticket': {
         if (!isPathValue(value.path)) {
           sendJson(res, 400, { ok: false, error: 'path is required.' });

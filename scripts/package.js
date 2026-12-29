@@ -68,6 +68,25 @@ async function main() {
   const output = appPaths[0];
   console.log('Packaged app:', output);
 
+  // Bundle ffmpeg into the portable folder when available so MKV playback
+  // works even if the machine's ffmpeg later moves. It is not stored in git.
+  const ffmpegCandidates = [
+    process.env.LULL_FFMPEG,
+    path.join(root, 'native', 'ffmpeg.exe'),
+    'O:\\Ai\\_runtime\\ffmpeg.exe',
+  ].filter(Boolean);
+  const ffmpegSource = ffmpegCandidates.find((candidate) => {
+    try { return fs.existsSync(candidate); } catch { return false; }
+  });
+  if (ffmpegSource) {
+    const ffmpegDest = path.join(output, 'resources', 'app', 'native', 'ffmpeg.exe');
+    fs.mkdirSync(path.dirname(ffmpegDest), { recursive: true });
+    fs.copyFileSync(ffmpegSource, ffmpegDest);
+    console.log('Bundled ffmpeg from:', ffmpegSource);
+  } else {
+    console.warn('ffmpeg was not found; MKV playback will need ffmpeg on PATH or LULL_FFMPEG on the target PC.');
+  }
+
   // Ship a zip alongside the folder for easy copying to another PC.
   const zipPath = path.join(releaseDir, `Lull-${pkg.version}-win-x64.zip`);
   if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
