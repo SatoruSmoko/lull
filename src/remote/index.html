@@ -624,31 +624,34 @@
             <h2 id="files-viewer-name">File</h2>
             <p id="files-viewer-subtitle">Preview</p>
           </div>
-          <div class="files-viewer-head-actions">
-            <button class="detail-close files-viewer-fullscreen-btn" id="files-viewer-fullscreen" type="button" aria-label="Enter fullscreen" title="Fullscreen">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
-              </svg>
-            </button>
-            <button class="detail-close" id="files-viewer-close" type="button" aria-label="Close file preview" title="Close">
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
-              </svg>
-            </button>
-          </div>
+          <button class="detail-close" id="files-viewer-close" type="button" aria-label="Close file preview" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
         </header>
 
         <div class="detail-body files-viewer-body">
-          <div class="files-viewer-loading" id="files-viewer-loading">Opening…</div>
-          <img class="files-viewer-image" id="files-viewer-image" alt="" hidden />
-          <video class="files-viewer-video" id="files-viewer-video" controls playsinline preload="metadata" hidden></video>
-          <audio class="files-viewer-audio" id="files-viewer-audio" controls preload="metadata" hidden></audio>
-          <pre class="files-viewer-text" id="files-viewer-text" hidden></pre>
-          <div class="files-viewer-pdf" id="files-viewer-pdf" hidden>
-            <p class="files-viewer-note">PDF files open in your phone’s viewer or download app.</p>
-            <a class="btn btn-primary" id="files-viewer-pdf-link" target="_blank" rel="noopener">Open PDF</a>
+          <div class="files-viewer-media" id="files-viewer-media">
+            <div class="files-viewer-loading" id="files-viewer-loading">Opening…</div>
+            <img class="files-viewer-image" id="files-viewer-image" alt="" hidden />
+            <video class="files-viewer-video" id="files-viewer-video" controls playsinline preload="metadata" hidden></video>
+            <audio class="files-viewer-audio" id="files-viewer-audio" controls preload="metadata" hidden></audio>
+            <pre class="files-viewer-text" id="files-viewer-text" hidden></pre>
+            <div class="files-viewer-pdf" id="files-viewer-pdf" hidden>
+              <p class="files-viewer-note">PDF files open in your phone’s viewer or download app.</p>
+              <a class="btn btn-primary" id="files-viewer-pdf-link" target="_blank" rel="noopener">Open PDF</a>
+            </div>
+            <p class="files-viewer-message" id="files-viewer-message" hidden></p>
+            <button class="files-viewer-fullscreen-btn" id="files-viewer-fullscreen" type="button" aria-label="Enter fullscreen" title="Fullscreen">
+              <svg class="files-viewer-icon-expand" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+              </svg>
+              <svg class="files-viewer-icon-collapse" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5" />
+              </svg>
+            </button>
           </div>
-          <p class="files-viewer-message" id="files-viewer-message" hidden></p>
           <div class="files-viewer-meta" id="files-viewer-meta"></div>
         </div>
 

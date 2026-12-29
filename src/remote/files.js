@@ -120,6 +120,7 @@
     index: 0,
     seq: 0,
     media: null,
+    immersiveFallback: false,
     returnFocus: null,
   };
   const renameState = { open: false, entry: null, busy: false, returnFocus: null };
@@ -890,26 +891,47 @@
   }
 
   function updateFullscreenUi() {
-    const full = isViewerFullscreen();
+    const full = isViewerFullscreen() || viewerState.immersiveFallback;
     if (el.viewerFullscreen) {
       el.viewerFullscreen.setAttribute('aria-label', full ? 'Exit fullscreen' : 'Enter fullscreen');
       el.viewerFullscreen.title = full ? 'Exit fullscreen' : 'Fullscreen';
     }
+    el.viewerOverlay.classList.toggle('is-immersive', full);
     el.viewerOverlay.classList.toggle('is-fullscreen', full);
   }
 
   async function toggleViewerFullscreen() {
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else if (typeof el.viewerOverlay.requestFullscreen === 'function') {
-        await el.viewerOverlay.requestFullscreen();
-      } else {
-        toast('Fullscreen is not supported by this browser.', 'info', 2600);
-      }
-    } catch {
-      toast('Could not enter fullscreen.', 'error', 2600);
+    // Exit native browser fullscreen if active.
+    if (document.fullscreenElement) {
+      try { await document.exitFullscreen(); } catch { /* ignore */ }
+      viewerState.immersiveFallback = false;
+      updateFullscreenUi();
+      return;
     }
+    // Exit the CSS immersive fallback if active.
+    if (viewerState.immersiveFallback) {
+      viewerState.immersiveFallback = false;
+      updateFullscreenUi();
+      return;
+    }
+    // Prefer the real Fullscreen API where the phone browser supports it.
+    const target = el.viewerOverlay;
+    const request = target.requestFullscreen || target.webkitRequestFullscreen;
+    if (typeof request === 'function') {
+      try {
+        const result = request.call(target);
+        if (result && typeof result.then === 'function') await result;
+        updateFullscreenUi();
+        return;
+      } catch {
+        // Fall through to the CSS immersive mode (e.g. iPhone Safari).
+      }
+    }
+    // iPhone Safari has no element Fullscreen API: use a full-viewport
+    // immersive CSS mode with the same Prev/Next controls and the
+    // fullscreen button bottom-right to exit.
+    viewerState.immersiveFallback = true;
+    updateFullscreenUi();
   }
 
   function openViewer(entry, gallery) {
@@ -1050,6 +1072,7 @@
     viewerState.entry = null;
     viewerState.gallery = [];
     viewerState.index = 0;
+    viewerState.immersiveFallback = false;
     const focus = viewerState.returnFocus;
     viewerState.returnFocus = null;
     resetViewerMedia();
@@ -1348,28 +1371,7 @@
   }
 
   function onKeyDown(event) {
-    if (event.key === 'Escape') {
-      if (moveState.open) {
-        event.preventDefault();
-        closeMove();
-        return;
-      }
-      if (renameState.open) {
-        event.preventDefault();
-        closeRename();
-        return;
-      }
-      if (actionsState.entry) {
-        event.preventDefault();
-        closeActions();
-        return;
-      }
-      if (viewerState.open) {
-        event.preventDefault();
-        closeViewer();
-      }
-      return;
-    }
+    if (handleEscapeKey(event)) return;
 
     if (viewerState.open && !moveState.open && !renameState.open && !actionsState.entry) {
       if (event.key === 'ArrowLeft' && viewerState.index > 0) {
@@ -1380,6 +1382,37 @@
         showViewerAt(viewerState.index + 1);
       }
     }
+  }
+
+  function handleEscapeKey(event) {
+    if (event.key !== 'Escape') return false;
+    if (moveState.open) {
+      event.preventDefault();
+      closeMove();
+      return true;
+    }
+    if (renameState.open) {
+      event.preventDefault();
+      closeRename();
+      return true;
+    }
+    if (actionsState.entry) {
+      event.preventDefault();
+      closeActions();
+      return true;
+    }
+    if (viewerState.open && viewerState.immersiveFallback) {
+      event.preventDefault();
+      viewerState.immersiveFallback = false;
+      updateFullscreenUi();
+      return true;
+    }
+    if (viewerState.open) {
+      event.preventDefault();
+      closeViewer();
+      return true;
+    }
+    return false;
   }
 
   function wireEvents() {
@@ -1497,9 +1530,6 @@
     initialized = true;
     el.sort.value = sortOption;
     el.sortSecondary.value = sortSecondary;
-    if (typeof el.viewerOverlay.requestFullscreen !== 'function') {
-      el.viewerFullscreen.hidden = true;
-    }
     wireEvents();
   }
 

@@ -11,13 +11,20 @@
 
 .app-view.is-files {
   padding-bottom: calc(6px + env(safe-area-inset-bottom));
+  padding-left: 6px;
+  padding-left: max(6px, env(safe-area-inset-left));
+  padding-right: 6px;
+  padding-right: max(6px, env(safe-area-inset-right));
 }
 
 .app-view.is-files .topbar {
   height: 36px;
+  padding-left: 4px;
+  padding-right: 4px;
 }
 
 .app-view.is-files .view-switch {
+  max-width: calc(100vw - 12px);
   margin-top: 2px;
   padding: 2px;
 }
@@ -30,8 +37,8 @@
   display: flex;
   flex-shrink: 0;
   gap: 5px;
-  margin: 0 -14px;
-  padding: 0 14px 4px;
+  margin: 0 -6px;
+  padding: 0 6px 4px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -329,11 +336,11 @@
 }
 
 .files-tile-preview svg {
-  width: 40px;
-  height: 40px;
+  width: 56px;
+  height: 56px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.55;
+  stroke-width: 1.45;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -513,16 +520,14 @@
   overflow-y: auto;
   padding-bottom: calc(8px + env(safe-area-inset-bottom));
   overscroll-behavior: contain;
+  scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
 }
 
 .files-scroll::-webkit-scrollbar {
-  width: 6px;
-}
-
-.files-scroll::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .files-list {
@@ -713,7 +718,7 @@
   min-height: 46px;
 }
 
-.files-overlay.files-viewer-overlay {
+#files-viewer-overlay {
   align-items: stretch;
   padding: 0;
   background: #05070c;
@@ -722,6 +727,7 @@
 }
 
 .files-viewer-sheet {
+  position: relative;
   width: 100vw;
   max-width: none;
   height: 100dvh;
@@ -745,23 +751,6 @@
   margin-top: 2px;
 }
 
-.files-viewer-head-actions {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 6px;
-}
-
-.files-viewer-fullscreen-btn svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 .files-viewer-body {
   display: flex;
   flex: 1;
@@ -771,6 +760,122 @@
   padding: 8px 10px 10px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+}
+
+.files-viewer-media {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+/* Floating fullscreen icon at the bottom-right of the image/video stage. */
+.files-viewer-fullscreen-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 50%;
+  background: rgba(5, 8, 14, 0.72);
+  color: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.files-viewer-fullscreen-btn:active {
+  background: rgba(15, 21, 35, 0.9);
+}
+
+.files-viewer-fullscreen-btn svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.files-viewer-icon-collapse {
+  display: none;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-icon-expand {
+  display: none;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-icon-collapse {
+  display: block;
+}
+
+/* CSS fullscreen fallback (iPhone Safari has no element Fullscreen API).
+   Header/meta/actions hide; the image fills the viewport; Prev/Next stay
+   available over a bottom gradient and the fullscreen icon sits bottom-right. */
+#files-viewer-overlay.is-immersive .files-viewer-sheet .detail-head {
+  display: none;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-body {
+  padding: 0;
+  overflow: hidden;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-media {
+  flex: 1 1 auto;
+  justify-content: center;
+  height: 100dvh;
+  gap: 0;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-image,
+#files-viewer-overlay.is-immersive .files-viewer-video {
+  width: 100vw;
+  height: 100dvh;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  background: #000000;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-meta {
+  display: none;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-foot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 8;
+  padding: 26px 66px calc(10px + env(safe-area-inset-bottom)) 10px;
+  border-top: 0;
+  background: linear-gradient(180deg, rgba(5, 7, 12, 0), rgba(5, 7, 12, 0.86));
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-actions {
+  display: none;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-nav {
+  margin-bottom: 0;
+}
+
+#files-viewer-overlay.is-immersive .files-viewer-fullscreen-btn {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 14;
 }
 
 .files-viewer-loading,
