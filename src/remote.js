@@ -7,10 +7,14 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const QRCode = require('qrcode');
+const { createTicketStore } = require('./files/tickets');
+const { MAX_PATH_CHARS, MAX_NAME_CHARS } = require('./files/paths');
 
 const DEFAULT_PORT = 43110;
 const MAX_PORT_ATTEMPTS = 10;
 const MAX_BODY_BYTES = 4096;
+const MAX_FILE_BODY_BYTES = 32 * 1024;
+const MAX_ACTIVE_STREAMS = 16;
 const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PAIR_CODE_LENGTH = 8;
 const PAIR_MAX_FAILURES = 10;
@@ -26,7 +30,9 @@ const STATIC_ROUTES = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8', page: true },
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8', page: true },
   '/remote.css': { file: 'remote.css', type: 'text/css; charset=utf-8' },
+  '/files.css': { file: 'files.css', type: 'text/css; charset=utf-8' },
   '/remote.js': { file: 'remote.js', type: 'text/javascript; charset=utf-8' },
+  '/files.js': { file: 'files.js', type: 'text/javascript; charset=utf-8' },
   '/manifest.webmanifest': {
     file: 'manifest.webmanifest',
     type: 'application/manifest+json; charset=utf-8',
@@ -196,7 +202,7 @@ function sendText(res, status, text) {
   res.end(body);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve) => {
     const chunks = [];
     let size = 0;
@@ -212,7 +218,7 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       if (tooLarge) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         tooLarge = true;
         chunks.length = 0;
         return;
@@ -307,7 +313,229 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
     }
   }
 
-  async function handleApi(req, res, pathname) {
+  // -------------------------------------------------------------------------
+  // Files API (LAN)
+  // -------------------------------------------------------------------------
+
+  const fileTickets = createTicketStore();
+  let activeStreams = 0;
+
+  function sendFileError(res, error, fallback) {
+    const status = error && Number.isInteger(error.statusCode) ? error.statusCode : 500;
+    if (status >= 500) log.error('[lull] File command failed:', error);
+    sendJson(res, status, {
+      ok: false,
+      error: status < 500 && error && error.message ? error.message : fallback,
+    });
+  }
+
+  function isPathValue(value) {
+    return typeof value === 'string' && value.length > 0 && value.length <= MAX_PATH_CHARS;
+  }
+
+  async function runFileAction(res, actionName, args, fallback) {
+    const handler = actions[actionName];
+    if (typeof handler !== 'function') {
+      sendJson(res, 500, { ok: false, error: 'File access is not available.' });
+      return;
+    }
+    try {
+      const data = await handler(...args);
+      sendJson(res, 200, { ok: true, data });
+    } catch (error) {
+      sendFileError(res, error, fallback);
+    }
+  }
+
+  async function handleFilesApi(req, res, url) {
+    const pathname = url.pathname;
+
+    if (pathname === '/api/files/roots') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      await runFileAction(res, 'filesRoots', [], 'Could not load folders.');
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+
+    const body = await readJsonBody(req, MAX_FILE_BODY_BYTES);
+    if (!body.ok) {
+      sendJson(res, body.status, { ok: false, error: body.error });
+      return;
+    }
+    const value = body.value;
+
+    switch (pathname) {
+      case '/api/files/list': {
+        if (!isPathValue(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        await runFileAction(res, 'filesList', [value.path], 'Could not open this folder.');
+        return;
+      }
+      case '/api/files/stat': {
+        if (!isPathValue(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        await runFileAction(res, 'filesStat', [value.path], 'Could not read that item.');
+        return;
+      }
+      case '/api/files/text': {
+        if (!isPathValue(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        await runFileAction(res, 'filesText', [value.path], 'Could not read that file.');
+        return;
+      }
+      case '/api/files/rename': {
+        if (!isPathValue(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        if (typeof value.name !== 'string' || value.name.length === 0 || value.name.length > MAX_NAME_CHARS) {
+          sendJson(res, 400, { ok: false, error: 'name is required.' });
+          return;
+        }
+        await runFileAction(res, 'filesRename', [value.path, value.name], 'Could not rename that item.');
+        return;
+      }
+      case '/api/files/move': {
+        if (!isPathValue(value.source) || !isPathValue(value.destinationDir)) {
+          sendJson(res, 400, { ok: false, error: 'source and destinationDir are required.' });
+          return;
+        }
+        const conflict = value.conflict === undefined ? 'error' : value.conflict;
+        if (conflict !== 'error' && conflict !== 'rename') {
+          sendJson(res, 400, { ok: false, error: "conflict must be 'error' or 'rename'." });
+          return;
+        }
+        await runFileAction(
+          res,
+          'filesMove',
+          [{ source: value.source, destinationDir: value.destinationDir, conflict }],
+          'Could not move that item.',
+        );
+        return;
+      }
+      case '/api/files/ticket': {
+        if (!isPathValue(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        if (value.download !== undefined && typeof value.download !== 'boolean') {
+          sendJson(res, 400, { ok: false, error: 'download must be true or false.' });
+          return;
+        }
+        if (typeof actions.filesOpenStream !== 'function') {
+          sendJson(res, 500, { ok: false, error: 'File access is not available.' });
+          return;
+        }
+        const issued = fileTickets.issue({ path: value.path, download: value.download === true });
+        sendJson(res, 200, {
+          ok: true,
+          data: {
+            ticket: issued.ticket,
+            url: `/api/files/content?ticket=${issued.ticket}`,
+            expiresAt: issued.expiresAt,
+          },
+        });
+        return;
+      }
+      default:
+        sendJson(res, 404, { ok: false, error: 'Unknown API endpoint.' });
+    }
+  }
+
+  async function handleFileContent(req, res, url) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD');
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+
+    const ticket = fileTickets.get(url.searchParams.get('ticket') || '');
+    if (!ticket) {
+      sendJson(res, 403, { ok: false, error: 'This file link has expired. Open the file again.' });
+      return;
+    }
+    if (typeof actions.filesOpenStream !== 'function') {
+      sendJson(res, 500, { ok: false, error: 'File access is not available.' });
+      return;
+    }
+    if (activeStreams >= MAX_ACTIVE_STREAMS) {
+      sendJson(res, 503, { ok: false, error: 'Too many open file streams. Try again in a moment.' });
+      return;
+    }
+
+    let opened;
+    try {
+      opened = await actions.filesOpenStream(ticket.path, req.headers.range || null, {
+        head: req.method === 'HEAD',
+        download: ticket.download,
+      });
+    } catch (error) {
+      sendFileError(res, error, 'Could not open the file.');
+      return;
+    }
+
+    const meta = opened && opened.meta;
+    const stream = opened && opened.stream;
+    if (!meta || !Number.isInteger(meta.status) || !meta.headers) {
+      if (stream) stream.destroy();
+      sendJson(res, 500, { ok: false, error: 'Could not open the file.' });
+      return;
+    }
+
+    res.writeHead(meta.status, {
+      ...meta.headers,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Referrer-Policy': 'no-referrer',
+    });
+
+    if (req.method === 'HEAD' || !stream || meta.status === 416) {
+      if (stream) stream.destroy();
+      res.end();
+      return;
+    }
+
+    activeStreams += 1;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      activeStreams = Math.max(0, activeStreams - 1);
+    };
+
+    res.once('finish', finish);
+    res.once('close', () => {
+      stream.destroy();
+      finish();
+    });
+    stream.once('error', (error) => {
+      log.error('[lull] File stream failed:', error);
+      finish();
+      if (!res.headersSent) {
+        sendFileError(res, error, 'Could not open the file.');
+      } else if (!res.writableEnded) {
+        res.destroy(error);
+      }
+    });
+    stream.pipe(res);
+  }
+
+  async function handleApi(req, res, url) {
+    const pathname = url.pathname;
     const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
 
     if (pathname === '/api/pair') {
@@ -338,8 +566,20 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
       return;
     }
 
+    // Media elements cannot send X-Lull-Token; the content route is
+    // authenticated by an unguessable, path-scoped ticket instead.
+    if (pathname === '/api/files/content') {
+      await handleFileContent(req, res, url);
+      return;
+    }
+
     if (!safeEqual(req.headers['x-lull-token'], credentials.token)) {
       sendJson(res, 401, { ok: false, error: 'Not paired. Enter the code shown in Lull on your PC.' });
+      return;
+    }
+
+    if (pathname.startsWith('/api/files/')) {
+      await handleFilesApi(req, res, url);
       return;
     }
 
@@ -608,7 +848,7 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
     }
 
     if (url.pathname.startsWith('/api/')) {
-      await handleApi(req, res, url.pathname);
+      await handleApi(req, res, url);
       return;
     }
 

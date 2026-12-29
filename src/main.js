@@ -20,6 +20,7 @@ const { createCloudAgent } = require('./cloud');
 const processManager = require('./processes');
 const { createAppManager } = require('./apps');
 const { createInputController } = require('./input');
+const { createFileManager } = require('./files');
 
 const APP_NAME = 'Lull';
 const MAX_SECONDS = 24 * 60 * 60;
@@ -34,6 +35,7 @@ let remoteControl = null;
 let remoteStartPromise = null;
 let cloudAgent = null;
 let appManager = null;
+let fileManager = null;
 let cloudQrCache = { text: null, dataUrl: null };
 let isQuitting = false;
 let execBlockerId = null;
@@ -523,6 +525,13 @@ function setupRemoteServer() {
       openApp: (id) => appManager.openApp(id),
       setAppPinned: (id, pinned) => appManager.setAppPinned(id, pinned),
       captureDesktop: () => appManager.captureDesktop(),
+      filesRoots: () => fileManager.listRoots(),
+      filesList: (path) => fileManager.listDirectory(path),
+      filesStat: (path) => fileManager.statFile(path),
+      filesText: (path) => fileManager.readText(path),
+      filesRename: (path, name) => fileManager.renameEntry(path, name),
+      filesMove: (payload) => fileManager.moveEntry(payload),
+      filesOpenStream: (path, range, options) => fileManager.openStream(path, range, options),
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },
@@ -593,6 +602,19 @@ function setupCloudAgent() {
         data: await appManager.setAppPinned(payload.id, payload.pinned),
       }),
       captureDesktop: async () => ({ data: await appManager.captureDesktop() }),
+      filesRoots: async () => ({ data: await fileManager.listRoots() }),
+      filesList: async (payload) => ({ data: await fileManager.listDirectory(payload.path) }),
+      filesStat: async (payload) => ({ data: await fileManager.statFile(payload.path) }),
+      filesText: async (payload) => ({ data: await fileManager.readText(payload.path) }),
+      filesRename: async (payload) => ({ data: await fileManager.renameEntry(payload.path, payload.name) }),
+      filesMove: async (payload) => ({ data: await fileManager.moveEntry(payload) }),
+      filesOpenStream: async (payload) => {
+        const { meta, stream } = await fileManager.openStream(payload.path, payload.range, {
+          head: payload.head === true,
+          download: payload.download === true,
+        });
+        return { data: meta, stream };
+      },
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
     },
@@ -738,6 +760,18 @@ function init() {
 
   syncPowerRequests(true);
   appManager = createAppManager({ dataDir: app.getPath('userData'), log: console });
+  fileManager = createFileManager({
+    knownFolders: {
+      home: app.getPath('home'),
+      desktop: app.getPath('desktop'),
+      documents: app.getPath('documents'),
+      downloads: app.getPath('downloads'),
+      music: app.getPath('music'),
+      pictures: app.getPath('pictures'),
+      videos: app.getPath('videos'),
+    },
+    log: console,
+  });
 
   registerIpc();
   createWindow();

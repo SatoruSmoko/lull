@@ -1,5 +1,9 @@
 'use strict';
 
+const http = require('node:http');
+const https = require('node:https');
+const { pipeline } = require('node:stream');
+
 const DEFAULT_POLL_WAIT_MS = 20000;
 const REGISTER_TIMEOUT_MS = 30000;
 const STATE_TIMEOUT_MS = 10000;
@@ -73,6 +77,7 @@ function createCloudAgent({
   let loopPromise = null;
   let statePushRunning = false;
   let pendingState = null;
+  const activeUploads = new Set();
 
   function agentHeaders(json) {
     const headers = { 'X-Lull-Agent-Key': key };
@@ -220,6 +225,80 @@ function createCloudAgent({
     markConnected();
   }
 
+  /**
+   * Push raw file bytes for an open relay stream. Detached from the command
+   * loop: the poller must keep serving timer/process commands while a video
+   * is playing. Backpressure is end-to-end via stream.pipeline.
+   */
+  function startStreamUpload(streamId, stream, length) {
+    if (!stream) return;
+    if (stopped || !configured || typeof streamId !== 'string' || !streamId || !(length > 0)) {
+      stream.destroy();
+      return;
+    }
+
+    let target;
+    try {
+      target = new URL(`${baseUrl}/agent/stream/${encodeURIComponent(streamId)}`);
+    } catch {
+      stream.destroy();
+      return;
+    }
+    const transport = target.protocol === 'https:' ? https : http;
+    let uploadReq;
+    try {
+      uploadReq = transport.request(target, {
+        method: 'POST',
+        headers: {
+          'X-Lull-Agent-Key': key,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(length),
+          Connection: 'keep-alive',
+        },
+      });
+    } catch {
+      stream.destroy();
+      return;
+    }
+
+    const entry = { stream, uploadReq };
+    activeUploads.add(entry);
+    let removed = false;
+    const cleanup = () => {
+      if (removed) return;
+      removed = true;
+      activeUploads.delete(entry);
+    };
+
+    uploadReq.on('response', (response) => {
+      // The relay answers after the bytes are piped. A non-2xx response means
+      // the stream was already cancelled/expired on the relay; stop reading.
+      response.resume();
+      if (response.statusCode && response.statusCode >= 400) {
+        stream.destroy();
+      }
+    });
+    uploadReq.on('error', () => {
+      stream.destroy();
+      cleanup();
+    });
+    uploadReq.on('close', () => {
+      cleanup();
+    });
+    stream.on('error', () => {
+      uploadReq.destroy();
+      cleanup();
+    });
+
+    pipeline(stream, uploadReq, (error) => {
+      if (error) {
+        stream.destroy();
+        uploadReq.destroy();
+      }
+      cleanup();
+    });
+  }
+
   async function handleCommand(command) {
     if (!command || typeof command.id !== 'string' || typeof command.action !== 'string') return;
     const id = command.id;
@@ -252,10 +331,22 @@ function createCloudAgent({
           : {};
       const actionResult = await handler(payload);
       const result = { ok: true, state: getState() };
+      // `stream` is a non-JSON Readable returned only by filesOpenStream.
+      const stream = actionResult && actionResult.stream ? actionResult.stream : null;
       if (actionResult && typeof actionResult === 'object' && actionResult.data !== undefined) {
         result.data = actionResult.data;
       }
-      await postResult(id, result);
+      try {
+        await postResult(id, result);
+      } catch (error) {
+        if (stream) stream.destroy();
+        throw error;
+      }
+      if (stream && command.action === 'filesOpenStream') {
+        const headers = (result.data && result.data.headers) || {};
+        const length = Number(headers['Content-Length']);
+        startStreamUpload(payload.streamId, stream, Number.isFinite(length) ? length : 0);
+      }
     } catch (error) {
       try {
         await postResult(id, {
@@ -348,6 +439,19 @@ function createCloudAgent({
     connected = false;
     registered = false;
     pendingState = null;
+    for (const entry of activeUploads) {
+      try {
+        entry.stream.destroy();
+      } catch {
+        // Ignore.
+      }
+      try {
+        entry.uploadReq.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+    activeUploads.clear();
     if (pollAbort) {
       try {
         pollAbort.abort();

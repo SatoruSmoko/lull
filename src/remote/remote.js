@@ -49,10 +49,12 @@ const els = {
   toast: document.getElementById('toast'),
   mTabTimer: document.getElementById('m-tab-timer'),
   mTabApps: document.getElementById('m-tab-apps'),
+  mTabFiles: document.getElementById('m-tab-files'),
   mTabProcesses: document.getElementById('m-tab-processes'),
   mTabMouse: document.getElementById('m-tab-mouse'),
   timerView: document.getElementById('timer-view'),
   appsView: document.getElementById('apps-view'),
+  filesView: document.getElementById('files-view'),
   processView: document.getElementById('process-view'),
   mouseView: document.getElementById('mouse-view'),
   appSearch: document.getElementById('app-search'),
@@ -506,7 +508,7 @@ function scheduleProcessPolling(delay = PROCESS_REFRESH_MS) {
 }
 
 function setMobileView(view) {
-  if (view !== 'timer' && view !== 'apps' && view !== 'processes' && view !== 'mouse') return;
+  if (view !== 'timer' && view !== 'apps' && view !== 'files' && view !== 'processes' && view !== 'mouse') return;
   const previous = mobileView;
   if (previous === 'mouse' && view !== 'mouse') {
     pauseMouseControl({ releaseButtons: true });
@@ -514,22 +516,27 @@ function setMobileView(view) {
   mobileView = view;
   const isTimer = view === 'timer';
   const isApps = view === 'apps';
+  const isFiles = view === 'files';
   const isProcesses = view === 'processes';
   const isMouse = view === 'mouse';
 
   els.timerView.hidden = !isTimer;
   els.appsView.hidden = !isApps;
+  els.filesView.hidden = !isFiles;
   els.processView.hidden = !isProcesses;
   els.mouseView.hidden = !isMouse;
   els.appView.classList.toggle('is-apps', isApps);
+  els.appView.classList.toggle('is-files', isFiles);
   els.appView.classList.toggle('is-processes', isProcesses);
   els.appView.classList.toggle('is-mouse', isMouse);
   els.mTabTimer.classList.toggle('is-active', isTimer);
   els.mTabApps.classList.toggle('is-active', isApps);
+  els.mTabFiles.classList.toggle('is-active', isFiles);
   els.mTabProcesses.classList.toggle('is-active', isProcesses);
   els.mTabMouse.classList.toggle('is-active', isMouse);
   els.mTabTimer.setAttribute('aria-selected', String(isTimer));
   els.mTabApps.setAttribute('aria-selected', String(isApps));
+  els.mTabFiles.setAttribute('aria-selected', String(isFiles));
   els.mTabProcesses.setAttribute('aria-selected', String(isProcesses));
   els.mTabMouse.setAttribute('aria-selected', String(isMouse));
 
@@ -547,11 +554,17 @@ function setMobileView(view) {
     stopAppsPolling();
     closeScreenView({ restoreFocus: false });
   }
+  if (isFiles) {
+    if (window.LullFiles) window.LullFiles.activate();
+  } else if (previous === 'files') {
+    if (window.LullFiles) window.LullFiles.deactivate();
+  }
   window.scrollTo(0, 0);
 }
 
 els.mTabTimer.addEventListener('click', () => setMobileView('timer'));
 els.mTabApps.addEventListener('click', () => setMobileView('apps'));
+els.mTabFiles.addEventListener('click', () => setMobileView('files'));
 els.mTabProcesses.addEventListener('click', () => setMobileView('processes'));
 els.mTabMouse.addEventListener('click', () => setMobileView('mouse'));
 
@@ -1920,6 +1933,7 @@ els.mouseQuickKeys.forEach((button) => {
 });
 
 window.addEventListener('pagehide', () => {
+  if (window.LullFiles) window.LullFiles.onPageHide();
   clearDragIdleTimer();
   if (!mouseDragActive || !token) return;
   mouseDragActive = false;
@@ -2110,6 +2124,14 @@ els.pairForm.addEventListener('submit', (event) => {
   event.preventDefault();
   connectWithCode(els.pairCode.value);
 });
+
+if (window.LullFiles) {
+  window.LullFiles.init({
+    apiFetch: (path, options) => apiFetch(path, options),
+    showToast: (message, kind, duration) => showToast(message, kind, duration),
+    isVisible: () => mobileView === 'files' && activeView === 'app' && !document.hidden,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Startup

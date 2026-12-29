@@ -14,6 +14,7 @@
     <link rel="icon" href="/icon.png" />
     <link rel="apple-touch-icon" href="/icon.png" />
     <link rel="stylesheet" href="/remote.css" />
+    <link rel="stylesheet" href="/files.css" />
   </head>
   <body>
     <div class="bg-glow" aria-hidden="true"></div>
@@ -89,6 +90,16 @@
           aria-controls="apps-view"
         >
           Desktop
+        </button>
+        <button
+          id="m-tab-files"
+          class="view-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="files-view"
+        >
+          Files
         </button>
         <button
           id="m-tab-processes"
@@ -299,6 +310,55 @@
         <p class="process-error" id="apps-error" role="alert" hidden></p>
       </main>
 
+      <main class="files-view" id="files-view" role="tabpanel" aria-labelledby="m-tab-files" hidden>
+        <div class="files-roots" id="files-roots" aria-label="Quick folders"></div>
+
+        <div class="files-toolbar">
+          <button class="icon-btn" id="files-up" type="button" title="Up one folder" aria-label="Up one folder">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 12.5V3.5M4.3 7.2 8 3.5l3.7 3.7" />
+            </svg>
+          </button>
+          <div class="files-location" id="files-location" title="Current folder">Choose a folder</div>
+          <button class="icon-btn" id="files-refresh" type="button" title="Refresh folder" aria-label="Refresh folder">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M13.2 6.7A5.4 5.4 0 1 0 13.4 9" />
+              <path d="M13.4 3.2v3.7H9.7" />
+            </svg>
+          </button>
+        </div>
+
+        <label class="process-search files-search">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.4" />
+            <path d="M10.4 10.4L14 14" />
+          </svg>
+          <input
+            id="files-search"
+            type="search"
+            placeholder="Filter this folder…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Filter files in this folder"
+          />
+        </label>
+
+        <div class="process-meta files-meta">
+          <span id="files-summary">Loading…</span>
+          <span id="files-truncated" hidden></span>
+        </div>
+
+        <div class="files-scroll" id="files-scroll">
+          <div class="files-list" id="files-list" role="list"></div>
+          <div class="files-empty" id="files-empty" hidden>
+            <div class="files-empty-title" id="files-empty-title">This folder is empty</div>
+            <div class="files-empty-sub" id="files-empty-sub">Nothing to show here.</div>
+          </div>
+        </div>
+
+        <p class="process-error files-error" id="files-error" role="alert" hidden></p>
+      </main>
+
       <main class="process-view" id="process-view" role="tabpanel" aria-labelledby="m-tab-processes" hidden>
         <div class="process-toolbar">
           <label class="process-search">
@@ -492,6 +552,139 @@
       </section>
     </div>
 
+    <div class="detail-overlay files-overlay" id="files-actions-overlay" hidden>
+      <section class="detail-sheet files-sheet files-actions-sheet" role="dialog" aria-modal="true" aria-labelledby="files-actions-title">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="files-actions-title">Item</h2>
+            <p id="files-actions-subtitle">Choose an action</p>
+          </div>
+          <button class="detail-close" id="files-actions-close" type="button" aria-label="Close actions" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+        <div class="files-actions-body">
+          <button class="btn btn-ghost files-action-btn" id="files-actions-rename" type="button">Rename</button>
+          <button class="btn btn-ghost files-action-btn" id="files-actions-move" type="button">Move…</button>
+          <button class="btn btn-ghost files-action-btn" id="files-actions-cancel" type="button">Cancel</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="detail-overlay files-overlay" id="files-viewer-overlay" hidden>
+      <section class="detail-sheet files-sheet files-viewer-sheet" role="dialog" aria-modal="true" aria-labelledby="files-viewer-name">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="files-viewer-name">File</h2>
+            <p id="files-viewer-subtitle">Preview</p>
+          </div>
+          <button class="detail-close" id="files-viewer-close" type="button" aria-label="Close file preview" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="detail-body files-viewer-body">
+          <div class="files-viewer-loading" id="files-viewer-loading">Opening…</div>
+          <img class="files-viewer-image" id="files-viewer-image" alt="" hidden />
+          <video class="files-viewer-video" id="files-viewer-video" controls playsinline preload="metadata" hidden></video>
+          <audio class="files-viewer-audio" id="files-viewer-audio" controls preload="metadata" hidden></audio>
+          <pre class="files-viewer-text" id="files-viewer-text" hidden></pre>
+          <div class="files-viewer-pdf" id="files-viewer-pdf" hidden>
+            <p class="files-viewer-note">PDF files open in your phone’s viewer or download app.</p>
+            <a class="btn btn-primary" id="files-viewer-pdf-link" target="_blank" rel="noopener">Open PDF</a>
+          </div>
+          <p class="files-viewer-message" id="files-viewer-message" hidden></p>
+          <div class="files-viewer-meta" id="files-viewer-meta"></div>
+        </div>
+
+        <footer class="detail-foot files-viewer-foot">
+          <div class="detail-actions files-viewer-actions">
+            <button class="btn btn-ghost" id="files-viewer-rename" type="button">Rename</button>
+            <button class="btn btn-ghost" id="files-viewer-move" type="button">Move…</button>
+            <button class="btn btn-ghost" id="files-viewer-close-btn" type="button">Close</button>
+          </div>
+        </footer>
+      </section>
+    </div>
+
+    <div class="detail-overlay files-overlay" id="files-rename-overlay" hidden>
+      <section class="detail-sheet files-sheet files-form-sheet" role="dialog" aria-modal="true" aria-labelledby="files-rename-title">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="files-rename-title">Rename</h2>
+            <p id="files-rename-subtitle">Give this item a new name</p>
+          </div>
+          <button class="detail-close" id="files-rename-close" type="button" aria-label="Close rename" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+        <form class="files-form" id="files-rename-form" novalidate autocomplete="off">
+          <label class="sr-only" for="files-rename-input">New name</label>
+          <input
+            class="files-text-input"
+            id="files-rename-input"
+            type="text"
+            maxlength="255"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+          <p class="files-form-error" id="files-rename-error" role="alert" hidden></p>
+          <div class="detail-actions files-form-actions">
+            <button class="btn btn-ghost" id="files-rename-cancel" type="button">Cancel</button>
+            <button class="btn btn-primary" id="files-rename-save" type="submit">Save</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <div class="detail-overlay files-overlay" id="files-move-overlay" hidden>
+      <section class="detail-sheet files-sheet files-move-sheet" role="dialog" aria-modal="true" aria-labelledby="files-move-title">
+        <header class="detail-head">
+          <div class="detail-head-text">
+            <h2 id="files-move-title">Move</h2>
+            <p id="files-move-subtitle">Choose a destination folder</p>
+          </div>
+          <button class="detail-close" id="files-move-close" type="button" aria-label="Close move" title="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="files-move-body">
+          <div class="files-roots" id="files-move-roots" aria-label="Move destination quick folders"></div>
+          <div class="files-toolbar">
+            <button class="icon-btn" id="files-move-up" type="button" title="Up one folder" aria-label="Up one folder">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 12.5V3.5M4.3 7.2 8 3.5l3.7 3.7" />
+              </svg>
+            </button>
+            <div class="files-location" id="files-move-path" title="Destination folder">—</div>
+          </div>
+          <div class="files-move-list" id="files-move-list" role="list"></div>
+          <div class="files-empty files-move-empty" id="files-move-empty" hidden>
+            <div class="files-empty-title">No folders here</div>
+            <div class="files-empty-sub">Use Move here to choose this folder.</div>
+          </div>
+          <p class="files-form-error" id="files-move-error" role="alert" hidden></p>
+        </div>
+
+        <footer class="detail-foot">
+          <div class="detail-actions">
+            <button class="btn btn-ghost" id="files-move-cancel" type="button">Cancel</button>
+            <button class="btn btn-primary" id="files-move-here" type="button" disabled>Move here</button>
+          </div>
+        </footer>
+      </section>
+    </div>
+
     <section id="quit-view" class="pair-view" hidden>
       <div class="pair-card">
         <div class="pair-brand">
@@ -509,6 +702,7 @@
     </section>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script src="/files.js"></script>
     <script src="/remote.js"></script>
   </body>
 </html>

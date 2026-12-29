@@ -14,6 +14,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { pipeline } = require('node:stream');
+const { createTicketStore, TICKET_TTL_MS, MAX_TICKETS } = require('../src/files/tickets');
+const { MAX_PATH_CHARS, MAX_NAME_CHARS } = require('../src/files/paths');
 
 const REMOTE_DIR = path.join(__dirname, '..', 'src', 'remote');
 const ASSETS_DIR = path.join(__dirname, '..', 'assets');
@@ -23,10 +26,22 @@ const PAIR_CODE_LENGTH = 8;
 const PAIR_MAX_FAILURES = 10;
 const PAIR_WINDOW_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 4096;
+const MAX_FILE_BODY_BYTES = 32 * 1024;
 const MAX_AGENT_RESULT_BYTES = 2 * 1024 * 1024;
 const MAX_POLL_WAIT_MS = 25000;
 const DEFAULT_AGENT_ONLINE_MS = 45000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
+const MAX_RELAY_STREAMS = 64;
+const DEFAULT_UPLOAD_WAIT_MS = 30000;
+const DEFAULT_META_WAIT_MS = 35000;
+const ALLOWED_STREAM_HEADERS = new Set([
+  'content-type',
+  'content-length',
+  'content-range',
+  'accept-ranges',
+  'content-disposition',
+  'last-modified',
+]);
 
 const PAGE_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
@@ -36,7 +51,9 @@ const STATIC_ROUTES = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8', page: true },
   '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8', page: true },
   '/remote.css': { file: 'remote.css', type: 'text/css; charset=utf-8' },
+  '/files.css': { file: 'files.css', type: 'text/css; charset=utf-8' },
   '/remote.js': { file: 'remote.js', type: 'text/javascript; charset=utf-8' },
+  '/files.js': { file: 'files.js', type: 'text/javascript; charset=utf-8' },
   '/manifest.webmanifest': {
     file: 'manifest.webmanifest',
     type: 'application/manifest+json; charset=utf-8',
@@ -172,6 +189,8 @@ function createRelayServer({
   log = console,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
   agentOnlineMs = DEFAULT_AGENT_ONLINE_MS,
+  uploadWaitMs = DEFAULT_UPLOAD_WAIT_MS,
+  metaWaitMs = DEFAULT_META_WAIT_MS,
 } = {}) {
   if (typeof agentKey !== 'string' || agentKey.length === 0) {
     throw new Error('createRelayServer requires an agentKey');
@@ -188,6 +207,8 @@ function createRelayServer({
   const pending = new Map();
   const waiters = [];
   const commandQueue = [];
+  const fileTickets = createTicketStore({ ttlMs: TICKET_TTL_MS, max: MAX_TICKETS });
+  const pendingStreams = new Map();
 
   function markAgentSeen() {
     agent.lastSeenAt = Date.now();
@@ -273,12 +294,350 @@ function createRelayServer({
     return safeEqual(req.headers['x-lull-agent-key'], agentKey);
   }
 
+  // -------------------------------------------------------------------------
+  // File streaming tunnel (phone ticket -> relay -> agent raw upload)
+  // -------------------------------------------------------------------------
+
+  const STREAM_SECURITY_HEADERS = {
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Referrer-Policy': 'no-referrer',
+  };
+
+  function cleanupStream(entry, { reject = false, destroyUpload = false, destroyResponse = false } = {}) {
+    if (!entry || entry.finished) return;
+    entry.finished = true;
+    if (entry.uploadTimer) {
+      clearTimeout(entry.uploadTimer);
+      entry.uploadTimer = null;
+    }
+    if (entry.overallTimer) {
+      clearTimeout(entry.overallTimer);
+      entry.overallTimer = null;
+    }
+    pendingStreams.delete(entry.streamId);
+    if (reject && entry.rejectMeta) {
+      try {
+        entry.rejectMeta(new Error('The file stream was cancelled.'));
+      } catch {
+        // Promise may already be settled.
+      }
+    }
+    if (destroyUpload && entry.uploadReq) {
+      try {
+        entry.uploadReq.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+    if (destroyResponse && entry.res && !entry.res.writableEnded) {
+      try {
+        entry.res.destroy();
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  async function handleAgentStream(req, res, url) {
+    if (req.method !== 'POST') {
+      req.resume();
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+
+    let streamId = '';
+    try {
+      streamId = decodeURIComponent(url.pathname.slice('/agent/stream/'.length));
+    } catch {
+      streamId = '';
+    }
+    const entry = pendingStreams.get(streamId);
+    if (!entry || entry.finished) {
+      req.pause();
+      sendJson(res, 404, { ok: false, error: 'Unknown or expired file stream.' });
+      res.once('finish', () => {
+        try {
+          req.destroy();
+        } catch {
+          // Ignore.
+        }
+      });
+      return;
+    }
+
+    if (entry.uploadReq) {
+      req.pause();
+      sendJson(res, 409, { ok: false, error: 'A stream upload is already in progress.' });
+      res.once('finish', () => {
+        try {
+          req.destroy();
+        } catch {
+          // Ignore.
+        }
+      });
+      return;
+    }
+
+    if (!entry.meta) {
+      try {
+        await entry.metaReady;
+      } catch {
+        sendJson(res, 410, { ok: false, error: 'The file stream was cancelled.' });
+        res.once('finish', () => {
+          try {
+            req.destroy();
+          } catch {
+            // Ignore.
+          }
+        });
+        return;
+      }
+    }
+
+    if (entry.finished || !entry.meta) {
+      req.pause();
+      sendJson(res, 410, { ok: false, error: 'The file stream was cancelled.' });
+      res.once('finish', () => {
+        try {
+          req.destroy();
+        } catch {
+          // Ignore.
+        }
+      });
+      return;
+    }
+
+    if (entry.uploadTimer) {
+      clearTimeout(entry.uploadTimer);
+      entry.uploadTimer = null;
+    }
+    if (entry.overallTimer) {
+      clearTimeout(entry.overallTimer);
+      entry.overallTimer = null;
+    }
+    entry.uploadReq = req;
+
+    const expectedLength = Number(entry.meta.headers['content-length']);
+    if (
+      req.headers['content-length'] !== undefined &&
+      (!Number.isFinite(expectedLength) || Number(req.headers['content-length']) !== expectedLength)
+    ) {
+      try {
+        req.destroy();
+      } catch {
+        // Ignore.
+      }
+      cleanupStream(entry, { reject: true, destroyResponse: true });
+      return;
+    }
+
+    pipeline(req, entry.res, (error) => {
+      if (error) {
+        cleanupStream(entry, { reject: true, destroyResponse: !entry.res.writableEnded });
+      } else {
+        cleanupStream(entry, {});
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          if (error) sendJson(res, 500, { ok: false, error: 'The file stream was interrupted.' });
+          else sendJson(res, 200, { ok: true });
+        } catch {
+          try {
+            res.end();
+          } catch {
+            // Ignore.
+          }
+        }
+      } else {
+        try {
+          res.end();
+        } catch {
+          // Ignore.
+        }
+      }
+    });
+  }
+
+  async function handleRelayFileContent(req, res, url) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD');
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+
+    const ticketRecord = fileTickets.get(url.searchParams.get('ticket') || '');
+    if (!ticketRecord) {
+      sendJson(res, 403, { ok: false, error: 'This file link has expired. Open the file again.' });
+      return;
+    }
+    if (!isAgentOnline()) {
+      sendJson(res, 503, {
+        ok: false,
+        error: 'Lull on your PC is offline. Make sure Lull is running and connected to the relay.',
+      });
+      return;
+    }
+    if (pendingStreams.size >= MAX_RELAY_STREAMS) {
+      sendJson(res, 503, { ok: false, error: 'Too many open file streams. Try again in a moment.' });
+      return;
+    }
+
+    const streamId = crypto.randomUUID();
+    const isHead = req.method === 'HEAD';
+    let resolveMeta;
+    let rejectMeta;
+    const metaReady = new Promise((resolve, reject) => {
+      resolveMeta = resolve;
+      rejectMeta = reject;
+    });
+    metaReady.catch(() => {});
+
+    const entry = {
+      streamId,
+      res,
+      meta: null,
+      resolveMeta,
+      rejectMeta,
+      metaReady,
+      uploadReq: null,
+      uploadTimer: null,
+      overallTimer: null,
+      finished: false,
+      aborted: false,
+    };
+    pendingStreams.set(streamId, entry);
+
+    res.once('close', () => {
+      if (entry.finished) return;
+      if (res.writableEnded) {
+        cleanupStream(entry, {});
+      } else {
+        entry.aborted = true;
+        cleanupStream(entry, { reject: true, destroyUpload: true });
+      }
+    });
+
+    entry.overallTimer = setTimeout(() => {
+      if (!entry.finished && !entry.meta) {
+        cleanupStream(entry, { reject: true, destroyUpload: true, destroyResponse: true });
+      }
+    }, metaWaitMs);
+    if (entry.overallTimer.unref) entry.overallTimer.unref();
+
+    let result;
+    try {
+      result = await enqueueCommand('filesOpenStream', {
+        streamId,
+        path: ticketRecord.path,
+        range: req.headers.range || null,
+        head: isHead,
+        download: ticketRecord.download === true,
+      });
+    } catch {
+      cleanupStream(entry, { reject: true, destroyResponse: true });
+      if (!res.writableEnded && !res.destroyed) {
+        sendJson(res, 500, { ok: false, error: 'Could not open the file.' });
+      }
+      return;
+    }
+
+    // The phone aborted or the timeout fired while we were waiting.
+    if (entry.finished) return;
+
+    if (!result || !result.ok) {
+      const status = result && Number.isInteger(result.status) ? result.status : 500;
+      const message = (result && result.error) || 'Could not open the file.';
+      cleanupStream(entry, { reject: true });
+      sendJson(res, status, { ok: false, error: message });
+      return;
+    }
+
+    const raw = result.data;
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      ![200, 206, 416].includes(raw.status) ||
+      !raw.headers ||
+      typeof raw.headers !== 'object' ||
+      Array.isArray(raw.headers)
+    ) {
+      cleanupStream(entry, { reject: true });
+      sendJson(res, 502, { ok: false, error: 'Could not open the file.' });
+      return;
+    }
+
+    const headers = {};
+    for (const [name, value] of Object.entries(raw.headers)) {
+      const lower = name.toLowerCase();
+      if (!ALLOWED_STREAM_HEADERS.has(lower)) continue;
+      if (typeof value !== 'string' || /[\r\n]/.test(value)) {
+        cleanupStream(entry, { reject: true });
+        sendJson(res, 502, { ok: false, error: 'Could not open the file.' });
+        return;
+      }
+      headers[lower] = value;
+    }
+
+    const length = Number(headers['content-length']);
+    if (!headers['content-length'] || !Number.isInteger(length) || length < 0) {
+      cleanupStream(entry, { reject: true });
+      sendJson(res, 502, { ok: false, error: 'Could not open the file.' });
+      return;
+    }
+
+    const meta = { status: raw.status, headers };
+    entry.meta = meta;
+    resolveMeta(meta);
+    if (entry.overallTimer) {
+      clearTimeout(entry.overallTimer);
+      entry.overallTimer = null;
+    }
+
+    const needsUpload = !isHead && meta.status !== 416 && length > 0;
+    if (!needsUpload) {
+      cleanupStream(entry, {});
+      try {
+        res.writeHead(meta.status, { ...headers, ...STREAM_SECURITY_HEADERS });
+        res.end();
+      } catch {
+        try {
+          res.destroy();
+        } catch {
+          // Ignore.
+        }
+      }
+      return;
+    }
+
+    try {
+      res.writeHead(meta.status, { ...headers, ...STREAM_SECURITY_HEADERS });
+      res.flushHeaders();
+    } catch {
+      cleanupStream(entry, { reject: true, destroyUpload: true, destroyResponse: true });
+      return;
+    }
+
+    entry.uploadTimer = setTimeout(() => {
+      if (!entry.finished && !entry.uploadReq) {
+        cleanupStream(entry, { reject: true, destroyUpload: true, destroyResponse: true });
+      }
+    }, uploadWaitMs);
+    if (entry.uploadTimer.unref) entry.uploadTimer.unref();
+  }
+
   async function handleAgent(req, res, url) {
     if (!agentAuthorized(req)) {
       sendJson(res, 401, { ok: false, error: 'Invalid agent key.' });
       return;
     }
     markAgentSeen();
+
+    if (url.pathname.startsWith('/agent/stream/')) {
+      await handleAgentStream(req, res, url);
+      return;
+    }
 
     if (url.pathname === '/agent/register') {
       if (req.method !== 'POST') {
@@ -421,7 +780,140 @@ function createRelayServer({
   // Phone API (same contract as the LAN remote)
   // -------------------------------------------------------------------------
 
-  async function handlePhoneApi(req, res, pathname) {
+  function validPhonePath(value) {
+    return typeof value === 'string' && value.length > 0 && value.length <= MAX_PATH_CHARS;
+  }
+
+  async function runRelayFileCommand(res, action, payload, fallback) {
+    if (!isAgentOnline()) {
+      sendJson(res, 503, {
+        ok: false,
+        error: 'Lull on your PC is offline. Make sure Lull is running and connected to the relay.',
+      });
+      return;
+    }
+    const result = await enqueueCommand(action, payload);
+    if (!result.ok) {
+      sendJson(res, result.status || 500, {
+        ok: false,
+        error: result.error || fallback,
+      });
+      return;
+    }
+    sendJson(res, 200, { ok: true, data: result.data !== undefined ? result.data : null });
+  }
+
+  async function handleRelayFilesPhone(req, res, url) {
+    const pathname = url.pathname;
+
+    if (pathname === '/api/files/roots') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+        return;
+      }
+      await runRelayFileCommand(res, 'filesRoots', {}, 'Could not load folders.');
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
+      return;
+    }
+
+    const body = await readJsonBody(req, MAX_FILE_BODY_BYTES);
+    if (!body.ok) {
+      sendJson(res, body.status, { ok: false, error: body.error });
+      return;
+    }
+    const value = body.value;
+
+    switch (pathname) {
+      case '/api/files/list': {
+        if (!validPhonePath(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        await runRelayFileCommand(res, 'filesList', { path: value.path }, 'Could not open this folder.');
+        return;
+      }
+      case '/api/files/stat': {
+        if (!validPhonePath(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        await runRelayFileCommand(res, 'filesStat', { path: value.path }, 'Could not read that item.');
+        return;
+      }
+      case '/api/files/text': {
+        if (!validPhonePath(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        await runRelayFileCommand(res, 'filesText', { path: value.path }, 'Could not read that file.');
+        return;
+      }
+      case '/api/files/rename': {
+        if (!validPhonePath(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        if (typeof value.name !== 'string' || value.name.length === 0 || value.name.length > MAX_NAME_CHARS) {
+          sendJson(res, 400, { ok: false, error: 'name is required.' });
+          return;
+        }
+        await runRelayFileCommand(
+          res,
+          'filesRename',
+          { path: value.path, name: value.name },
+          'Could not rename that item.',
+        );
+        return;
+      }
+      case '/api/files/move': {
+        if (!validPhonePath(value.source) || !validPhonePath(value.destinationDir)) {
+          sendJson(res, 400, { ok: false, error: 'source and destinationDir are required.' });
+          return;
+        }
+        const conflict = value.conflict === undefined ? 'error' : value.conflict;
+        if (conflict !== 'error' && conflict !== 'rename') {
+          sendJson(res, 400, { ok: false, error: "conflict must be 'error' or 'rename'." });
+          return;
+        }
+        await runRelayFileCommand(
+          res,
+          'filesMove',
+          { source: value.source, destinationDir: value.destinationDir, conflict },
+          'Could not move that item.',
+        );
+        return;
+      }
+      case '/api/files/ticket': {
+        if (!validPhonePath(value.path)) {
+          sendJson(res, 400, { ok: false, error: 'path is required.' });
+          return;
+        }
+        if (value.download !== undefined && typeof value.download !== 'boolean') {
+          sendJson(res, 400, { ok: false, error: 'download must be true or false.' });
+          return;
+        }
+        const issued = fileTickets.issue({ path: value.path, download: value.download === true });
+        sendJson(res, 200, {
+          ok: true,
+          data: {
+            ticket: issued.ticket,
+            url: `/api/files/content?ticket=${issued.ticket}`,
+            expiresAt: issued.expiresAt,
+          },
+        });
+        return;
+      }
+      default:
+        sendJson(res, 404, { ok: false, error: 'Unknown API endpoint.' });
+    }
+  }
+
+  async function handlePhoneApi(req, res, url) {
+    const pathname = url.pathname;
     const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
 
     if (pathname === '/api/pair') {
@@ -456,8 +948,20 @@ function createRelayServer({
       return;
     }
 
+    // HTML media elements cannot send X-Lull-Token; content is authorized
+    // only by a path-scoped bearer ticket issued by POST /api/files/ticket.
+    if (pathname === '/api/files/content') {
+      await handleRelayFileContent(req, res, url);
+      return;
+    }
+
     if (!isPhoneAuthorized(req)) {
       sendJson(res, 401, { ok: false, error: 'Not paired. Enter the code shown in Lull on your PC.' });
+      return;
+    }
+
+    if (pathname.startsWith('/api/files/')) {
+      await handleRelayFilesPhone(req, res, url);
       return;
     }
 
@@ -663,7 +1167,7 @@ function createRelayServer({
     }
 
     if (url.pathname.startsWith('/api/')) {
-      await handlePhoneApi(req, res, url.pathname);
+      await handlePhoneApi(req, res, url);
       return;
     }
 
@@ -707,7 +1211,14 @@ function createRelayServer({
     });
   });
 
+  // Node's default requestTimeout is 5 minutes for receiving a complete
+  // request. A long /agent/stream/:id upload must not be cut off mid-video.
+  server.requestTimeout = 0;
+
   async function stop() {
+    for (const entry of Array.from(pendingStreams.values())) {
+      cleanupStream(entry, { reject: true, destroyUpload: true, destroyResponse: true });
+    }
     await new Promise((resolve) => {
       try {
         server.close(() => resolve());

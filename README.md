@@ -16,6 +16,7 @@ Think of it as a screen sleep timer, not a PC sleep timer. It also has a phone r
 - **Processes tab** — switch from **Timer** to **Processes** in the title bar to see every running process with CPU, memory, threads, handles, session, start time and path. Search by name/PID/path, sort by memory/CPU/name, open a process for detailed info (parent, user, command line, description/company/version, working/private/virtual memory, priorities, window title and more) and **End process** after confirming. Core Windows processes and Lull itself are protected.
 - **Phone mouse & keyboard** — the phone remote has a **Mouse** tab with a touchpad, click, scroll and drag buttons, plus a text box and quick keys to type on the PC.
 - **Desktop apps from your phone** — the phone remote's **Desktop** tab lists the applications in your Start Menu with open apps first, shows whether each is currently open on the PC, lets you search and pin favorites, opens any listed app with a tap, and shows a **desktop snapshot** so you can see what's on the PC screen (over LAN or the cloud relay).
+- **Files from your phone** — the phone remote's **Files** tab browses the PC's drives and folders, previews images and text, opens PDFs, plays audio and video with seeking, and renames or moves files and folders (same drive, never overwriting). Works over LAN and the Render cloud relay.
 - **Lives in the system tray** — closing the window (X) hides Lull to the tray; it keeps running and keeping the PC awake. The tray menu shows the countdown and lets you open, pause, resume, cancel, turn displays off, or **Quit Lull (allow sleep)**.
 - **Honest quit** — quitting Lull from the tray menu, the footer's Quit link, or the phone remote releases the power requests, so Windows goes back to its normal sleep settings.
 
@@ -38,6 +39,7 @@ From the phone you can use all the controls:
 - **Wake displays** — including while Lull mode is active.
 - **Show on PC** — brings the Lull window up on the PC.
 - **Desktop tab** — a toolbar of your pinned apps plus a searchable list of Start Menu applications, with open apps listed first. Each app shows **Open** or **Closed** based on running processes on the PC; tap an app to open it, or **Pin** / **Unpin** favorites. Tap the monitor button in the Desktop toolbar to capture and view a snapshot of the PC's desktop; tap the image to refresh (captured on demand, not streamed). Works over LAN and the Render relay.
+- **Files tab** — browse quick folders (Home, Desktop, Documents, Downloads, Music, Pictures, Videos, drives), tap a folder to open it, filter the current folder, then tap a file to preview it: images, text/code, PDFs (open link), and audio/video with native play/pause/seek controls. The **⋯** button or the viewer's actions rename or move files and folders; moves never overwrite (a duplicate name becomes `name (2).ext`), and a folder can't be moved into itself. Works over LAN and the Render relay. See [Files tab](#files-tab).
 - **Processes tab** — the same process list, search, sort, detailed info and **End process** controls as the desktop app (including over the Render relay). Protected Windows processes and Lull itself cannot be ended from here.
 - **Mouse tab** — use the phone as a touchpad and keyboard: drag one finger to move the pointer, tap to left-click, drag two fingers to scroll, two-finger tap to right-click. The buttons below the pad cover Left, Right, Middle, Double, Scroll up/down and **Drag** (toggles holding the left button for drag-and-drop). Type in the text box and tap **Send** to type on the PC, or use the quick keys (Enter, Backspace, Tab, Esc, arrows). Works on LAN; over the Render relay, clicks and typing work, while pointer movement is choppier because each command travels through the internet.
 - **Quit Lull** — asks for confirmation, then quits Lull on the PC (Windows may sleep again).
@@ -71,6 +73,18 @@ The **Desktop** tab discovers installed applications from the user and common St
 - **Opening apps** — the phone only sends an app ID from the cached catalog; Lull resolves it to the original Start Menu shortcut and launches it with `UseShellExecute`. No arbitrary paths or command lines are accepted from the phone. Icons are fetched separately from the app list and cached by the phone, so regular status refreshes stay small.
 - **Desktop snapshot** — tap the monitor button in the Desktop toolbar to see what's currently on the PC desktop (`GET /api/desktop/screenshot`). Lull captures the virtual desktop across all monitors with GDI, scales it down to at most 1600 px on the longest side, and returns a JPEG data URL; the phone displays it in a viewer with **Refresh** (also by tapping the image) and **Close**. Captures are on-demand only. When displays are off in Lull mode the snapshot is usually black; it is a still image, not a live stream or video, and the mouse pointer is not included.
 
+### Files tab
+
+The **Files** tab is a phone file browser and media player for the PC.
+
+- **Browse** — quick root chips for Home, Desktop, Documents, Downloads, Music, Pictures, Videos and local drives. Up, Refresh and a per-folder filter are in the toolbar. Folders sort first, then files by natural name; very large folders show the first 2,000 items with a notice. Hidden/system files are not filtered specially; Windows permissions apply as usual.
+- **View** — tap a file to open the viewer: pictures display inline, text/code files show up to the first 256 KB as plain text (HTML/SVG/JS are never rendered or executed), PDFs have an **Open PDF** link for the phone's PDF viewer, and other files show their details (name, kind, size, modified time, path). Viewer buttons also offer Rename and Move.
+- **Play** — audio and video use the phone browser's native player with pause and seek. The PC streams the original file bytes with HTTP Range support, so seeking works without downloading the whole file first (a ticket URL is used because media elements cannot send the `X-Lull-Token` header). Playback works over both LAN and the Render cloud relay. **Lull does not transcode:** the phone browser must support the file's container/codec — MP4 with H.264/AAC is the safest baseline, WebM (VP8/VP9 + Opus) works on Android Chrome, plus MP3/M4A/WAV audio. MKV, AVI, WMV, HEVC and some MOV files may not play; Lull shows “This browser can't play this video…” instead of hanging. Closing the viewer and leaving the Files tab or page stops playback and releases the stream on the PC.
+- **Rename / Move** — use **⋯** on a row or the viewer actions. Rename validates Windows naming rules (illegal characters, reserved names like `CON`, trailing dot/space). Move opens a folder picker (roots + folder list) and moves one item at a time; the destination must be on the same drive (cross-drive moves are refused with a message), and a folder cannot move into itself or a subfolder. Existing names are never overwritten: the phone sends `conflict: 'rename'`, so a duplicate becomes `name (2).ext` (or `Folder (2)`) and the toast says “Moved as …”. The API default is to return a conflict error instead.
+- **No desktop playback side effects** — tapping a file to view or play it on the phone only reads its bytes and streams them to the phone. Lull never launches the file with its Windows default app, never opens a media player or Explorer window on the PC, and never calls ShellExecute for the Files feature. Rename and Move only change names/parent folders. This is enforced by a regression test (`tests/files.test.js`).
+- **Remote video through Render** — when using the cloud relay, video and image bytes travel phone ← HTTPS relay ← outbound `POST /agent/stream/:id` from the PC. They never pass through the 2 MB JSON command result channel. Start/seek creates fresh Range requests; leaving or closing cancels the upload on the PC. This uses the relay's bandwidth and mobile data; LAN playback stays local and is faster for large videos. Relay and desktop must be updated together (redeploy the relay after pulling this change), and Render allows a single HTTP response for up to 100 minutes (normal seeks simply start a new Range request).
+- **Limits / privacy** — Files access runs as the Windows user, so OS permissions apply; a paired phone already has the same access as the mouse/keyboard/apps/process controls. No delete, copy, upload, or edit operations exist. Media ticket URLs are random 256-bit values kept in server memory for 6 hours (max 500), are scoped to one file, and log out on restart. Text previews are capped at 256 KB, folders at 2,000 entries, and file JSON bodies at 32 KB. With the cloud relay, file previews and media bytes pass through Render while being viewed; without the relay, Files traffic stays on the LAN.
+
 ### Phone remote security & details
 
 - The LAN remote is a local-network web server inside Lull, listening on port `43110` (it tries `43110`–`43119` if the port is taken; the Phone panel shows the actual address).
@@ -88,17 +102,17 @@ Lull itself cannot run on a Render server: turning off monitors and keeping the 
 Phone (anywhere) ──HTTPS──▶ lull-relay on Render ◀──outbound HTTPS long-poll── Lull desktop on the PC
 ```
 
-Every command still executes locally on the PC. The relay only sees timer state, command payloads/results, and desktop snapshots while a preview is open; nothing is stored on the relay.
+Every command still executes locally on the PC. The relay only sees timer state, command payloads/results, and desktop snapshots while a preview is open. With the Files tab it also sees ticket-authorized file metadata/text previews and pipes media/image/PDF bytes through `/agent/stream/:id` without storing them. **Files and streaming require this version of both the relay and the desktop app** — redeploy `relay/server.js` together with updating Lull; older relays do not have `/api/files/*` or `/agent/stream/:id`.
 
 What is in the repo for Render:
 
 - `relay/server.js` — relay server; zero npm dependencies; listens on `$PORT`, requires `AGENT_KEY`.
 - `render.yaml` — Render Blueprint: free `node` web service `lull-relay`, region `oregon`, start `node relay/server.js`, health check `/healthz`, prompts for `AGENT_KEY`.
-- `src/cloud.js` — desktop outbound agent: registers the pairing code, pushes state, long-polls `/agent/commands?wait=20000`, posts results, reconnects with backoff.
+- `src/cloud.js` — desktop outbound agent: registers the pairing code, pushes state, long-polls `/agent/commands?wait=20000`, posts results, reconnects with backoff, and opens detached outbound byte uploads to `/agent/stream/:id` for Files playback.
 
 ### Deploy steps
 
-1. Push the Lull repo (`O:\Ai\lull`) to GitHub.
+1. Push the Lull repo (`O:\Ai\apps\lull`) to GitHub.
 2. In Render: **New + → Blueprint**, pick the repo, and apply `render.yaml`. Enter an `AGENT_KEY` value (a long random string you keep) when prompted. Wait for the service to go live; open `https://<service>.onrender.com/healthz` and expect `{"ok":true,...}`.
 3. On the PC, tell the desktop Lull app where the relay is by creating `%APPDATA%\Lull\cloud.json`:
 
@@ -124,7 +138,7 @@ What is in the repo for Render:
 Requirements: Windows 10/11, Node.js 20+ (built with Node 26 / Electron 45).
 
 ```powershell
-cd O:\Ai\lull
+cd O:\Ai\apps\lull
 npm install
 npm run build:helper   # compiles native/DisplayOff.exe, ProcessHelper.exe, InputHelper.exe and AppHelper.exe with Windows' built-in C# compiler
 npm start
@@ -153,15 +167,16 @@ py scripts/make_icons.py
 
 | Piece | Role |
 | --- | --- |
-| `src/main.js` | Timer state machine, tray menu, window, power requests via Electron's `powerSaveBlocker`, phone remote wiring. |
-| `src/remote.js` | LAN HTTP server, pairing/token auth, rate limiting, QR code generation, static files, and the token-protected JSON API. |
+| `src/main.js` | Timer state machine, tray menu, window, power requests via Electron's `powerSaveBlocker`, phone remote wiring, file manager wiring. |
+| `src/remote.js` | LAN HTTP server, pairing/token auth, rate limiting, QR code generation, static files, the token-protected JSON API, and ticket-authenticated Files content streaming with HTTP Range. |
+| `src/files.js` + `src/files/` | Main-process file service (pure Node, no Electron/native helper): quick roots, folder listing, stat, text preview, Windows path/name validation, same-drive rename/move with conflict handling, and range-aware file streams. |
 | `src/processes.js` | Wrapper around `ProcessHelper.exe`: cached process snapshots, details, PID validation, ending processes with protected-process rules. |
 | `src/input.js` | Validates phone mouse/keyboard requests and manages the persistent `InputHelper.exe` process, including idle/quit release of held buttons. |
 | `src/apps.js` | Start Menu app catalog from `AppHelper.exe` (cached list + icons), running-app detection, open-first sorting, pinned IDs in `apps.json`, safe launch by app ID, and on-demand desktop snapshot capture. |
-| `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff. |
-| `relay/server.js` | Dependency-free Render relay: serves the phone web app, pairs phones, bridges commands/state to the desktop agent. |
+| `src/cloud.js` | Outbound desktop agent for the optional cloud relay: registration, state push, long-poll for commands, reconnect/backoff, and detached raw-byte uploads for Files media streams. |
+| `relay/server.js` | Dependency-free Render relay: serves the phone web app, pairs phones, bridges commands/state to the desktop agent, issues Files tickets, and pipes `/api/files/content` ranges from agent `/agent/stream/:id` uploads to the phone. |
 | `render.yaml` | Render Blueprint for the `lull-relay` web service. |
-| `src/remote/` | Responsive phone web app (`index.html`, `remote.css`, `remote.js`, `manifest.webmanifest`). |
+| `src/remote/` | Responsive phone web app (`index.html`, `remote.css`, `remote.js`, `files.css`, `files.js`, `manifest.webmanifest`). |
 | `src/preload.js` | Minimal `contextBridge` API exposed as `window.lull`. |
 | `src/renderer/` | Frameless desktop UI (countdown ring, presets, custom duration, controls, status, footer, Phone pairing panel). |
 | `native/DisplayOff.cs` | Tiny C# helper: no args turns every display off; `--wake` wakes displays; `--check` verifies it runs. |
@@ -179,9 +194,9 @@ When the timer ends, the display request is released and `native/DisplayOff.exe`
 
 ### Phone API
 
-The LAN server and the cloud relay expose the same phone API. All endpoints except `POST /api/pair` require the `X-Lull-Token` header. Responses are JSON with `{ ok, state }`.
+The LAN server and the cloud relay expose the same phone API. All endpoints except `POST /api/pair` require the `X-Lull-Token` header; timer/mouse commands return `{ ok, state }`, while Files/processes/apps data endpoints return `{ ok, data }` (errors are `{ ok: false, error }`). The Files content endpoint is authenticated by a ticket instead (HTML media elements cannot send custom headers).
 
-Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/commands`, `/agent/result`) require the `X-Lull-Agent-Key` header and are used only by the desktop app.
+Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/commands`, `/agent/result`, and the raw stream upload `/agent/stream/:id`) require the `X-Lull-Agent-Key` header and are used only by the desktop app.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -202,9 +217,17 @@ Agent-only endpoints on the relay (`/agent/register`, `/agent/state`, `/agent/co
 | `POST /api/apps/pin` `{id, pinned}` | Pin or unpin an app; returns the ordered `pinned` ID list. |
 | `GET /api/desktop/screenshot` | Capture the PC desktop on demand: `{image: "data:image/jpeg;base64,…", width, height, capturedAt}` (scaled to at most 1600 px on the longest side, under 1.5 MB). |
 | `POST /api/mouse` `{op, ...}` | Inject phone mouse/keyboard input on the PC. `op` is `move` (`dx`, `dy`), `click` (`button`, optional `count` 1–3), `down` / `up` (`button`), `wheel` / `hwheel` (`delta`, 120 per notch), `text` (`text`, up to 500 characters) or `key` (`key`, e.g. `enter`, `backspace`, `ctrl+a`). |
+| `GET /api/files/roots` | Quick roots: `{ roots: [{id, label, path}] }` (Home, existing known folders, local drives). |
+| `POST /api/files/list` `{path}` | Folder listing with entries `{name, type, kind, size, modifiedAt, mime}`, `parent`, `total`, `truncated`, `scannedAt`. |
+| `POST /api/files/stat` `{path}` | Metadata for one file or folder. |
+| `POST /api/files/text` `{path}` | Text preview `{text, byteLength, returnedBytes, truncated, encoding}`; non-text files return 415. |
+| `POST /api/files/rename` `{path, name}` | Rename a file or folder (409 if the name exists; case-only rename allowed). |
+| `POST /api/files/move` `{source, destinationDir, conflict?}` | Move one file/folder on the same drive; `conflict` is `error` (default) or `rename` (keep both). 409 for existing name, cross-drive move or moving a folder into itself. |
+| `POST /api/files/ticket` `{path, download?}` | Issue a 6-hour media ticket `{ticket, url, expiresAt}`; no token is needed on the returned `url`. |
+| `GET`/`HEAD` `/api/files/content?ticket=…` | Stream file bytes with `Range`/`206`, `416`, `HEAD`, safe MIME/CSP headers and `Content-Disposition`; ticket-authenticated only. |
 | `POST /api/quit` | Quit Lull (allows Windows to sleep again). |
 
-The mouse endpoint accepts relative pointer moves and injects them directly into Windows, so treat a paired phone like physical access to the PC's mouse and keyboard. Likewise, the apps endpoints can launch any application in the PC's Start Menu. The screenshot endpoint only returns an image when a paired phone explicitly asks for one, but through the cloud relay that image passes through Render; leave the relay unconfigured if you don't want remote desktop snapshots leaving your LAN.
+The mouse endpoint accepts relative pointer moves and injects them directly into Windows, so treat a paired phone like physical access to the PC's mouse and keyboard. Likewise, the apps endpoints can launch any application in the PC's Start Menu, and the Files endpoints read and move files on the PC's local drives as the Windows user. The screenshot endpoint only returns an image when a paired phone explicitly asks for one, but through the cloud relay that image passes through Render; Files previews and media streams also pass through Render when the cloud relay is used. Leave the relay unconfigured if you don't want that traffic leaving your LAN.
 
 ## Notes
 
@@ -215,3 +238,5 @@ The mouse endpoint accepts relative pointer moves and injects them directly into
 - Phone mouse/keyboard input comes from `native/InputHelper.exe`. Relative movements go through the normal Windows pointer-speed/acceleration setting, and text/keys are delivered to the foreground app on the PC. On Windows, input injection from a normal-privilege app may not reach apps running elevated as administrator.
 - Desktop app discovery, running-process snapshots, launching and desktop capture come from `native/AppHelper.exe` (compiled by `npm run build:helper`). The first catalog scan reads Start Menu shortcuts and extracts icons and can take a couple of seconds; Lull caches the catalog and icons in memory and refreshes them in the background. Apps that are not in the Start Menu (for example Store/MSIX-only apps without a shortcut) are not listed, and a pinned app stays saved but is ignored if its shortcut is later removed. Desktop snapshots use GDI `CopyFromScreen` across the DPI-aware virtual screen, scale down to at most 1600 px on the longest side and encode JPEG at decreasing quality to stay under the relay's 2 MB result limit; when displays are off (Lull mode or Windows idle) the capture is typically black, and the mouse cursor is not drawn.
 - Lull makes no outbound network requests and sends no telemetry unless the optional cloud relay is configured; then it only talks to your configured Render URL.
+- The Files feature needs **no new native helper and no new npm dependency**: `src/files.js` and `src/files/*` use Node's built-in `fs`, `path`, `crypto`, and streams inside the Electron main process. The phone UI lives in `src/remote/files.js`/`files.css`.
+- Tests for the Files backend use Node's built-in test runner: `node --test tests/*.test.js` from `O:\Ai\apps\lull` (covers path/name rules, listing, range parsing, tickets, download stream metadata, LAN HTTP API, relay JSON parity, remote Range/seek playback, abort cleanup, and the relay's long-upload timeout configuration).

@@ -53,6 +53,8 @@ async function main() {
       /^\/relay($|\/)/,
       /^\/render\.yaml$/,
       /^\/README\.md$/,
+      /^\/docs($|\/)/,
+      /^\/tests($|\/)/,
     ],
   });
 
