@@ -40,6 +40,50 @@ test('thumbnails: real Shell helper returns a JPEG data URL for an image and nul
   assert.equal(JSON.parse(String(check.stdout).trim()).helper, 'ThumbnailHelper');
 });
 
+test('thumbnails: persists previews to the optional disk cache across service instances', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'lull-thumb-cache-test-'));
+  const root = await fsp.realpath(dir);
+  t.after(async () => {
+    await fsp.rm(root, { recursive: true, force: true });
+  });
+  const file = path.join(root, 'picture.png');
+  await fsp.writeFile(file, await fsp.readFile(ICON));
+  const cacheDir = path.join(root, 'thumb-cache');
+  const fakeData = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//';
+
+  let calls = 0;
+  function fakeExec(_command, _args, _options, callback) {
+    calls += 1;
+    callback(null, JSON.stringify({ ok: true, image: fakeData, width: 10, height: 10 }));
+  }
+  const first = createThumbnailService({
+    helperPath: 'C:\\fake\\ThumbnailHelper.exe',
+    execFileImpl: fakeExec,
+    existsSync: () => true,
+    cacheDir,
+    log: { warn() {}, error() {} },
+  });
+  const result1 = await first.getThumbnails([file]);
+  assert.equal(result1.thumbs[file], fakeData);
+  assert.equal(calls, 1);
+  for (let i = 0; i < 40; i += 1) {
+    const names = await fsp.readdir(cacheDir).catch(() => []);
+    if (names.some((name) => name.endsWith('.jpg'))) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  const second = createThumbnailService({
+    helperPath: 'C:\\fake\\ThumbnailHelper.exe',
+    execFileImpl: () => { throw new Error('helper should not run when disk cache hits'); },
+    existsSync: () => true,
+    cacheDir,
+    log: { warn() {}, error() {} },
+  });
+  const result2 = await second.getThumbnails([file]);
+  assert.equal(result2.thumbs[file], fakeData);
+  assert.equal(calls, 1, 'second service instance should read from the disk cache');
+});
+
 test('thumbnails: validates batch size and caches by path, size and mtime', async (t) => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'lull-thumb-test-'));
   const root = await fsp.realpath(dir);

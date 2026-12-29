@@ -824,7 +824,10 @@ function init() {
   registerIpc();
   createWindow();
   createTray();
-  thumbnailService = createThumbnailService({ log: console });
+  thumbnailService = createThumbnailService({
+    cacheDir: path.join(app.getPath('userData'), 'thumbnails'),
+    log: console,
+  });
   displayStateMonitor = createDisplayStateMonitor({
     log: console,
     onChange: handleDisplayStateChange,

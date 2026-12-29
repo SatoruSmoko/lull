@@ -885,6 +885,9 @@
     }
   }
 
+  const THUMB_CHUNK_SIZE = 4;
+  const THUMB_CHUNK_CONCURRENCY = 2;
+
   async function requestThumbnails(entries) {
     const paths = [];
     for (const entry of entries) {
@@ -896,22 +899,51 @@
     if (paths.length === 0 || !ctx) return;
 
     for (const itemPath of paths) thumbPending.add(itemPath);
-    const res = await ctx.apiFetch('/api/files/thumbnails', {
-      method: 'POST',
-      body: { paths },
-    });
-    for (const itemPath of paths) thumbPending.delete(itemPath);
 
-    if (res.ok && res.data && res.data.thumbs && typeof res.data.thumbs === 'object') {
-      for (const itemPath of paths) {
-        const value = res.data.thumbs[itemPath];
-        thumbCache.set(itemPath, typeof value === 'string' && value.startsWith('data:image/') ? value : null);
+    // Request small chunks in display order so the first visible row appears
+    // immediately instead of waiting for every thumbnail in the tray. Two
+    // chunks run at once so a slow thumbnail never blocks the whole batch.
+    const chunks = [];
+    for (let i = 0; i < paths.length; i += THUMB_CHUNK_SIZE) {
+      chunks.push(paths.slice(i, i + THUMB_CHUNK_SIZE));
+    }
+    let nextChunk = 0;
+
+    async function worker() {
+      for (;;) {
+        const index = nextChunk;
+        nextChunk += 1;
+        if (index >= chunks.length) return;
+        const chunk = chunks[index];
+        let res = null;
+        try {
+          res = await ctx.apiFetch('/api/files/thumbnails', {
+            method: 'POST',
+            body: { paths: chunk },
+          });
+        } catch {
+          res = null;
+        }
+        for (const itemPath of chunk) thumbPending.delete(itemPath);
+
+        if (res && res.ok && res.data && res.data.thumbs && typeof res.data.thumbs === 'object') {
+          for (const itemPath of chunk) {
+            const value = res.data.thumbs[itemPath];
+            thumbCache.set(
+              itemPath,
+              typeof value === 'string' && value.startsWith('data:image/') ? value : null,
+            );
+          }
+          if (active && current) applyThumbnails(chunk);
+        } else {
+          // Avoid endlessly retrying a failed chunk on every re-render.
+          for (const itemPath of chunk) thumbCache.set(itemPath, null);
+        }
       }
-    } else {
-      for (const itemPath of paths) thumbCache.set(itemPath, null);
     }
 
-    if (active && current) applyThumbnails(paths);
+    const workerCount = Math.min(THUMB_CHUNK_CONCURRENCY, chunks.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
   }
 
   function renderList({ reset = true } = {}) {
