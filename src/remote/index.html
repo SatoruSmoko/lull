@@ -343,13 +343,43 @@
           />
         </label>
 
+        <div class="files-controls">
+          <label class="files-sort-wrap" for="files-sort">
+            <span class="files-sort-label">Sort</span>
+            <select id="files-sort" class="files-sort" aria-label="Sort files">
+              <option value="name-asc">Name A–Z</option>
+              <option value="name-desc">Name Z–A</option>
+              <option value="date-desc">Newest first</option>
+              <option value="date-asc">Oldest first</option>
+              <option value="type-asc">Type</option>
+              <option value="size-desc">Largest first</option>
+              <option value="size-asc">Smallest first</option>
+            </select>
+          </label>
+          <button class="files-select-btn" id="files-select" type="button" aria-pressed="false">Select</button>
+        </div>
+
+        <div class="files-selection-bar" id="files-selection-bar" hidden>
+          <span class="files-selection-count" id="files-selection-count">0 images selected</span>
+          <div class="files-selection-actions">
+            <button class="files-select-action" id="files-selection-open" type="button" disabled>Open images</button>
+            <button class="files-select-action files-select-cancel" id="files-selection-cancel" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="files-pager" id="files-pager">
+          <button class="files-page-btn" id="files-page-prev" type="button" aria-label="Previous page">‹ Prev</button>
+          <span class="files-page-info" id="files-page-info">Page 1 of 1</span>
+          <button class="files-page-btn" id="files-page-next" type="button" aria-label="Next page">Next ›</button>
+        </div>
+
         <div class="process-meta files-meta">
           <span id="files-summary">Loading…</span>
           <span id="files-truncated" hidden></span>
         </div>
 
         <div class="files-scroll" id="files-scroll">
-          <div class="files-list" id="files-list" role="list"></div>
+          <div class="files-grid" id="files-list" role="list"></div>
           <div class="files-empty" id="files-empty" hidden>
             <div class="files-empty-title" id="files-empty-title">This folder is empty</div>
             <div class="files-empty-sub" id="files-empty-sub">Nothing to show here.</div>
@@ -602,6 +632,11 @@
         </div>
 
         <footer class="detail-foot files-viewer-foot">
+          <div class="files-viewer-nav" id="files-viewer-nav" hidden>
+            <button class="files-page-btn files-viewer-step" id="files-viewer-prev" type="button" aria-label="Previous file">‹ Prev</button>
+            <span class="files-viewer-counter" id="files-viewer-counter">1 / 1</span>
+            <button class="files-page-btn files-viewer-step" id="files-viewer-next" type="button" aria-label="Next file">Next ›</button>
+          </div>
           <div class="detail-actions files-viewer-actions">
             <button class="btn btn-ghost" id="files-viewer-rename" type="button">Rename</button>
             <button class="btn btn-ghost" id="files-viewer-move" type="button">Move…</button>

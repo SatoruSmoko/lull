@@ -21,6 +21,7 @@ const processManager = require('./processes');
 const { createAppManager } = require('./apps');
 const { createInputController } = require('./input');
 const { createFileManager } = require('./files');
+const { createThumbnailService } = require('./thumbnails');
 const { createDisplayStateMonitor } = require('./display-state');
 
 const APP_NAME = 'Lull';
@@ -37,6 +38,7 @@ let remoteStartPromise = null;
 let cloudAgent = null;
 let appManager = null;
 let fileManager = null;
+let thumbnailService = null;
 let displayStateMonitor = null;
 let cloudQrCache = { text: null, dataUrl: null };
 let isQuitting = false;
@@ -575,6 +577,7 @@ function setupRemoteServer() {
       filesText: (path) => fileManager.readText(path),
       filesRename: (path, name) => fileManager.renameEntry(path, name),
       filesMove: (payload) => fileManager.moveEntry(payload),
+      filesThumbnails: (paths) => thumbnailService.getThumbnails(paths),
       filesOpenStream: (path, range, options) => fileManager.openStream(path, range, options),
       mouseInput: (payload) => inputController.handle(payload),
       quit: () => quitApp(),
@@ -652,6 +655,7 @@ function setupCloudAgent() {
       filesText: async (payload) => ({ data: await fileManager.readText(payload.path) }),
       filesRename: async (payload) => ({ data: await fileManager.renameEntry(payload.path, payload.name) }),
       filesMove: async (payload) => ({ data: await fileManager.moveEntry(payload) }),
+      filesThumbnails: async (payload) => ({ data: await thumbnailService.getThumbnails(payload.paths) }),
       filesOpenStream: async (payload) => {
         const { meta, stream } = await fileManager.openStream(payload.path, payload.range, {
           head: payload.head === true,
@@ -820,6 +824,7 @@ function init() {
   registerIpc();
   createWindow();
   createTray();
+  thumbnailService = createThumbnailService({ log: console });
   displayStateMonitor = createDisplayStateMonitor({
     log: console,
     onChange: handleDisplayStateChange,

@@ -1,0 +1,87 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const fsp = fs.promises;
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const {
+  createThumbnailService,
+  HELPER_PATH,
+  MAX_THUMBNAILS,
+} = require('../src/thumbnails');
+
+const ICON = path.join(__dirname, '..', 'assets', 'icon.png');
+const README = path.join(__dirname, '..', 'README.md');
+
+test('thumbnails: real Shell helper returns a JPEG data URL for an image and null for non-previews', { timeout: 20000 }, async (t) => {
+  if (process.platform !== 'win32' || !fs.existsSync(HELPER_PATH)) {
+    t.skip('ThumbnailHelper.exe is only built on Windows');
+    return;
+  }
+
+  const service = createThumbnailService({ log: { warn() {}, error() {} } });
+  const result = await service.getThumbnails([ICON, README, 'C:\\definitely-missing-file.png']);
+  assert.equal(typeof result.thumbs[ICON], 'string');
+  assert.match(result.thumbs[ICON], /^data:image\/jpeg;base64,/);
+  assert.ok(result.thumbs[ICON].length < 300000);
+  assert.equal(result.thumbs[README], null);
+  assert.equal(result.thumbs['C:\\definitely-missing-file.png'], null);
+
+  const single = await service.getThumbnail(ICON);
+  assert.match(single, /^data:image\/jpeg;base64,/);
+  assert.equal(await service.getThumbnail(README), null);
+
+  const check = spawnSync(HELPER_PATH, ['--check'], { windowsHide: true, encoding: 'utf8' });
+  assert.equal(check.status, 0);
+  assert.equal(JSON.parse(String(check.stdout).trim()).helper, 'ThumbnailHelper');
+});
+
+test('thumbnails: validates batch size and caches by path, size and mtime', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'lull-thumb-test-'));
+  const root = await fsp.realpath(dir);
+  t.after(async () => {
+    await fsp.rm(root, { recursive: true, force: true });
+  });
+  const file = path.join(root, 'picture.png');
+  await fsp.writeFile(file, await fsp.readFile(ICON));
+
+  let calls = 0;
+  const fakeData = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//';
+  function fakeExec(_command, _args, _options, callback) {
+    calls += 1;
+    callback(null, JSON.stringify({ ok: true, image: fakeData, width: 10, height: 10 }));
+  }
+  const service = createThumbnailService({
+    helperPath: 'C:\\fake\\ThumbnailHelper.exe',
+    execFileImpl: fakeExec,
+    existsSync: () => true,
+    log: { warn() {}, error() {} },
+  });
+
+  const first = await service.getThumbnails([file, file]);
+  assert.equal(calls, 1);
+  assert.equal(first.thumbs[file], fakeData);
+
+  const second = await service.getThumbnails([file]);
+  assert.equal(calls, 1, 'second request should hit the memory cache');
+  assert.equal(second.thumbs[file], fakeData);
+
+  // Changing the file invalidates the key.
+  await fsp.writeFile(file, Buffer.concat([await fsp.readFile(ICON), Buffer.from([0])]));
+  await fsp.utimes(file, new Date(), new Date(Date.now() + 2000));
+  await service.getThumbnail(file);
+  assert.equal(calls, 2);
+
+  await assert.rejects(
+    () => service.getThumbnails('not-an-array'),
+    (error) => error.statusCode === 400 && error.code === 'invalid_request',
+  );
+  await assert.rejects(
+    () => service.getThumbnails(Array.from({ length: MAX_THUMBNAILS + 1 }, (_, i) => `${file}${i}`)),
+    (error) => error.statusCode === 400 && error.code === 'invalid_request',
+  );
+});

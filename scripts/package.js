@@ -13,6 +13,7 @@ async function main() {
     'InputHelper.exe',
     'AppHelper.exe',
     'DisplayState.exe',
+    'ThumbnailHelper.exe',
   ]) {
     if (!fs.existsSync(path.join(root, 'native', helper))) {
       throw new Error(`native/${helper} is missing. Run "npm run build:helper" first.`);

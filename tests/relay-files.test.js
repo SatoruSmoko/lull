@@ -10,6 +10,7 @@ const path = require('node:path');
 const { createRelayServer } = require('../relay/server');
 const { createCloudAgent } = require('../src/cloud');
 const { createFileManager } = require('../src/files');
+const { createThumbnailService } = require('../src/thumbnails');
 
 const AGENT_KEY = 'test-agent-key';
 const PAIR_CODE = 'TEST2345';
@@ -46,7 +47,7 @@ async function waitFor(predicate, timeoutMs = 5000, label = 'condition') {
   }
 }
 
-function makeActions(fileManager, hooks = {}) {
+function makeActions(fileManager, hooks = {}, thumbnailService = createThumbnailService({ log: { warn() {}, error() {} } })) {
   return {
     filesRoots: async () => ({ data: await fileManager.listRoots() }),
     filesList: async (payload) => ({ data: await fileManager.listDirectory(payload.path) }),
@@ -54,6 +55,7 @@ function makeActions(fileManager, hooks = {}) {
     filesText: async (payload) => ({ data: await fileManager.readText(payload.path) }),
     filesRename: async (payload) => ({ data: await fileManager.renameEntry(payload.path, payload.name) }),
     filesMove: async (payload) => ({ data: await fileManager.moveEntry(payload) }),
+    filesThumbnails: async (payload) => ({ data: await thumbnailService.getThumbnails(payload.paths) }),
     filesOpenStream: async (payload) => {
       const { meta, stream } = await fileManager.openStream(payload.path, payload.range, {
         head: payload.head === true,
@@ -290,6 +292,14 @@ test('relay files: JSON endpoints match LAN behavior through the cloud agent', a
   result = await phoneJson(base, token, '/api/files/list', { body: { path: path.join(root, 'missing') } });
   assert.equal(result.response.status, 404);
   assert.equal(result.data.error, 'That file or folder no longer exists.');
+
+  const icon = path.join(src, 'photo.png');
+  await fsp.copyFile(path.join(__dirname, '..', 'assets', 'icon.png'), icon);
+  result = await phoneJson(base, token, '/api/files/thumbnails', { body: { paths: [icon] } });
+  assert.equal(result.response.status, 200);
+  assert.match(result.data.data.thumbs[icon], /^data:image\/jpeg;base64,/);
+  result = await phoneJson(base, token, '/api/files/thumbnails', { body: { paths: 'bad' } });
+  assert.equal(result.response.status, 400);
 });
 
 test('relay files: remote video content streams with Range, HEAD, 416 and safe headers', async (t) => {

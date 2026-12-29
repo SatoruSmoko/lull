@@ -15,6 +15,7 @@ const MAX_PORT_ATTEMPTS = 10;
 const MAX_BODY_BYTES = 4096;
 const MAX_FILE_BODY_BYTES = 32 * 1024;
 const MAX_ACTIVE_STREAMS = 16;
+const MAX_THUMBNAIL_PATHS = 30;
 const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PAIR_CODE_LENGTH = 8;
 const PAIR_MAX_FAILURES = 10;
@@ -424,6 +425,22 @@ function createRemoteControl({ dataDir, port = DEFAULT_PORT, host = '0.0.0.0', g
           [{ source: value.source, destinationDir: value.destinationDir, conflict }],
           'Could not move that item.',
         );
+        return;
+      }
+      case '/api/files/thumbnails': {
+        if (
+          !Array.isArray(value.paths) ||
+          value.paths.length > MAX_THUMBNAIL_PATHS ||
+          !value.paths.every((entry) => isPathValue(entry))
+        ) {
+          sendJson(res, 400, { ok: false, error: `paths must be an array of up to ${MAX_THUMBNAIL_PATHS} file paths.` });
+          return;
+        }
+        if (typeof actions.filesThumbnails !== 'function') {
+          sendJson(res, 500, { ok: false, error: 'File previews are not available.' });
+          return;
+        }
+        await runFileAction(res, 'filesThumbnails', [value.paths], 'Could not load file previews.');
         return;
       }
       case '/api/files/ticket': {

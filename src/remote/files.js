@@ -1,14 +1,22 @@
 'use strict';
 
 /**
- * Phone remote Files tab.
+ * Phone remote Files tab: 5 x 5 thumbnail grid with paging, sorting,
+ * image/video previews, multi-image selection and a prev/next gallery viewer.
  *
  * Exposes window.LullFiles = { init, activate, deactivate, onPageHide }.
- * All filesystem work happens on the PC through the same /api/files/* contract
- * over LAN or the cloud relay. This file only handles UI and tickets.
+ * All filesystem work happens on the PC through /api/files/* over LAN or the
+ * cloud relay. Thumbnails are small JPEG data URLs from the PC's thumbnail
+ * helper; only selected/viewed files are streamed.
  */
 (function () {
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const PAGE_SIZE = 25; // 5 x 5
+  const SORT_STORAGE_KEY = 'lull.files.sort';
+  const SORT_VALUES = new Set([
+    'name-asc', 'name-desc', 'date-desc', 'date-asc', 'type-asc', 'size-desc', 'size-asc',
+  ]);
+  const KIND_RANK = { folder: 0, image: 1, video: 2, audio: 3, text: 4, pdf: 5, other: 6 };
 
   const ICONS = {
     folder: [{ tag: 'path', d: 'M3 6.5a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }],
@@ -43,14 +51,17 @@
   const el = {};
   const ids = [
     'files-view', 'files-roots', 'files-up', 'files-location', 'files-refresh', 'files-search',
-    'files-summary', 'files-truncated', 'files-scroll', 'files-list', 'files-empty',
-    'files-empty-title', 'files-empty-sub', 'files-error',
+    'files-sort', 'files-select', 'files-selection-bar', 'files-selection-count',
+    'files-selection-open', 'files-selection-cancel', 'files-page-prev', 'files-page-next',
+    'files-page-info', 'files-summary', 'files-truncated', 'files-scroll', 'files-list',
+    'files-empty', 'files-empty-title', 'files-empty-sub', 'files-error',
     'files-actions-overlay', 'files-actions-title', 'files-actions-subtitle', 'files-actions-close',
     'files-actions-rename', 'files-actions-move', 'files-actions-cancel',
     'files-viewer-overlay', 'files-viewer-name', 'files-viewer-subtitle', 'files-viewer-close',
     'files-viewer-loading', 'files-viewer-image', 'files-viewer-video', 'files-viewer-audio',
     'files-viewer-text', 'files-viewer-pdf', 'files-viewer-pdf-link', 'files-viewer-message',
     'files-viewer-meta', 'files-viewer-rename', 'files-viewer-move', 'files-viewer-close-btn',
+    'files-viewer-nav', 'files-viewer-prev', 'files-viewer-next', 'files-viewer-counter',
     'files-rename-overlay', 'files-rename-title', 'files-rename-subtitle', 'files-rename-close',
     'files-rename-form', 'files-rename-input', 'files-rename-error', 'files-rename-cancel', 'files-rename-save',
     'files-move-overlay', 'files-move-title', 'files-move-subtitle', 'files-move-close',
@@ -84,11 +95,27 @@
   let roots = null;
   let current = null;
   let query = '';
+  let sortOption = readStoredSort();
+  let page = 0;
   let loadSeq = 0;
   let loading = false;
 
+  let selectMode = false;
+  const selected = new Set(); // absolute paths of selected images
+  const thumbCache = new Map(); // path -> data URL | null
+  const thumbPending = new Set();
+  let thumbRequestToken = 0;
+
   const actionsState = { entry: null, returnFocus: null };
-  const viewerState = { open: false, entry: null, seq: 0, media: null, returnFocus: null };
+  const viewerState = {
+    open: false,
+    entry: null,
+    gallery: [],
+    index: 0,
+    seq: 0,
+    media: null,
+    returnFocus: null,
+  };
   const renameState = { open: false, entry: null, busy: false, returnFocus: null };
   const moveState = {
     open: false,
@@ -103,6 +130,24 @@
   // -------------------------------------------------------------------------
   // Small helpers
   // -------------------------------------------------------------------------
+
+  function readStoredSort() {
+    try {
+      const stored = window.localStorage.getItem(SORT_STORAGE_KEY);
+      if (stored && SORT_VALUES.has(stored)) return stored;
+    } catch {
+      // Ignore storage errors (private mode etc.).
+    }
+    return 'name-asc';
+  }
+
+  function storeSort(value) {
+    try {
+      window.localStorage.setItem(SORT_STORAGE_KEY, value);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 
   function makeIcon(kind) {
     const svg = document.createElementNS(SVG_NS, 'svg');
@@ -173,6 +218,51 @@
   function entryPath(entry) {
     if (entry && typeof entry.path === 'string') return entry.path;
     return joinPath(current.path, entry.name);
+  }
+
+  function decorate(entry) {
+    return Object.assign({}, entry, { path: joinPath(current.path, entry.name) });
+  }
+
+  function compareNames(a, b) {
+    const compared = String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: 'base' });
+    if (compared !== 0) return compared;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  }
+
+  function compareEntries(a, b) {
+    // Folders always stay first so navigation remains predictable.
+    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+    const dateOf = (item) => {
+      const value = Date.parse(item.modifiedAt || '');
+      return Number.isFinite(value) ? value : 0;
+    };
+    switch (sortOption) {
+      case 'name-desc':
+        return -compareNames(a, b);
+      case 'date-desc':
+        return dateOf(b) - dateOf(a) || compareNames(a, b);
+      case 'date-asc':
+        return dateOf(a) - dateOf(b) || compareNames(a, b);
+      case 'type-asc':
+        return (KIND_RANK[a.kind] ?? 9) - (KIND_RANK[b.kind] ?? 9) || compareNames(a, b);
+      case 'size-desc':
+        return (Number(b.size) || 0) - (Number(a.size) || 0) || compareNames(a, b);
+      case 'size-asc':
+        return (Number(a.size) || 0) - (Number(b.size) || 0) || compareNames(a, b);
+      default:
+        return compareNames(a, b);
+    }
+  }
+
+  function sortedEntries({ applyFilter = true } = {}) {
+    if (!current) return [];
+    const all = Array.isArray(current.entries) ? current.entries : [];
+    const filter = applyFilter ? query.trim().toLowerCase() : '';
+    return all
+      .filter((entry) => !filter || String(entry.name).toLowerCase().includes(filter))
+      .map(decorate)
+      .sort(compareEntries);
   }
 
   function isActive() {
@@ -250,7 +340,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Directory list
+  // Grid, paging, sorting, selection and thumbnails
   // -------------------------------------------------------------------------
 
   function showListLoading(message) {
@@ -259,7 +349,11 @@
     setText(el.filesEmptyTitle, message || 'Loading…');
     setText(el.filesEmptySub, '');
     setText(el.filesSummary, 'Loading…');
+    setText(el.pageInfo, 'Page 1 of 1');
+    el.pagePrev.disabled = true;
+    el.pageNext.disabled = true;
     el.filesTruncated.hidden = true;
+    updateSelectionUi();
   }
 
   function showEmptyState(title, sub) {
@@ -267,6 +361,46 @@
     el.filesEmpty.hidden = false;
     setText(el.filesEmptyTitle, title || 'Nothing here');
     setText(el.filesEmptySub, sub || '');
+    setText(el.pageInfo, 'Page 1 of 1');
+    el.pagePrev.disabled = true;
+    el.pageNext.disabled = true;
+  }
+
+  function updateSelectionUi() {
+    if (!el.selectionBar) return;
+    el.selectionBar.hidden = !selectMode;
+    el.select.classList.toggle('is-active', selectMode);
+    el.select.setAttribute('aria-pressed', String(selectMode));
+    setText(el.select, selectMode ? 'Done' : 'Select');
+
+    const count = selected.size;
+    setText(el.selectionCount, `${count} image${count === 1 ? '' : 's'} selected`);
+    el.selectionOpen.disabled = count === 0;
+    setText(el.selectionOpen, count > 0 ? `Open ${count} image${count === 1 ? '' : 's'}` : 'Open images');
+  }
+
+  function toggleSelectMode(force) {
+    const next = force === undefined ? !selectMode : Boolean(force);
+    if (next === selectMode) return;
+    selectMode = next;
+    selected.clear();
+    renderList();
+  }
+
+  function toggleSelected(path) {
+    if (selected.has(path)) selected.delete(path);
+    else selected.add(path);
+    renderGridTiles(currentPageEntries(), { requestThumbs: false });
+    updateSelectionUi();
+  }
+
+  function currentPageEntries() {
+    const list = sortedEntries();
+    const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    if (page >= totalPages) page = totalPages - 1;
+    if (page < 0) page = 0;
+    const start = page * PAGE_SIZE;
+    return list.slice(start, start + PAGE_SIZE);
   }
 
   async function loadRootsAndOpenHome() {
@@ -324,57 +458,169 @@
     current = res.data;
     query = '';
     el.filesSearch.value = '';
+    page = 0;
+    selectMode = false;
+    selected.clear();
+    thumbCache.clear();
+    thumbPending.clear();
+    thumbRequestToken += 1;
     clearListError();
     renderList();
     el.filesScroll.scrollTop = 0;
   }
 
-  function buildRow(entry) {
-    const item = Object.assign({}, entry, { path: joinPath(current.path, entry.name) });
-    const row = document.createElement('div');
-    row.className = 'files-row';
-    row.setAttribute('role', 'listitem');
-
-    const main = document.createElement('button');
-    main.type = 'button';
-    main.className = 'files-row-main';
-    main.setAttribute('aria-label', `${entry.type === 'folder' ? 'Open folder' : 'Open'} ${entry.name}`);
-
-    const icon = document.createElement('span');
-    icon.className = `files-icon files-icon-${entry.kind || 'other'}`;
-    icon.appendChild(makeIcon(entry.kind));
-
-    const text = document.createElement('span');
-    text.className = 'files-row-text';
-    const name = document.createElement('span');
-    name.className = 'files-row-name';
-    name.textContent = entry.name;
-    const sub = document.createElement('span');
-    sub.className = 'files-row-sub';
-    const when = formatDateTime(entry.modifiedAt);
-    if (entry.type === 'folder') {
-      sub.textContent = `Folder${when ? ` · ${when}` : ''}`;
-    } else {
-      const size = formatBytes(entry.size);
-      sub.textContent = `${kindLabel(entry.kind)}${size ? ` · ${size}` : ''}${when ? ` · ${when}` : ''}`;
+  function onTileClick(item) {
+    if (selectMode) {
+      if (item.kind !== 'image') {
+        toast('Only images can be selected to open together.', 'info', 2600);
+        return;
+      }
+      toggleSelected(item.path);
+      return;
     }
-    text.append(name, sub);
-    main.append(icon, text);
+    if (item.type === 'folder') {
+      loadDirectory(item.path);
+      return;
+    }
+    openViewer(item, buildGalleryFor(item));
+  }
 
-    main.addEventListener('click', () => {
-      if (entry.type === 'folder') loadDirectory(item.path);
-      else openViewer(item);
+  function buildGalleryFor(item) {
+    const viewable = new Set(['image', 'video', 'audio', 'text', 'pdf']);
+    const gallery = sortedEntries().filter((entry) => entry.type === 'file' && viewable.has(entry.kind));
+    if (!gallery.some((entry) => entry.path === item.path)) return [item];
+    return gallery;
+  }
+
+  function openSelectedImages() {
+    if (!current || selected.size === 0) return;
+    const images = sortedEntries({ applyFilter: false }).filter(
+      (entry) => entry.kind === 'image' && selected.has(entry.path),
+    );
+    if (images.length === 0) return;
+    selectMode = false;
+    selected.clear();
+    updateSelectionUi();
+    openViewer(images[0], images);
+  }
+
+  function renderGridTiles(entries, { requestThumbs = true } = {}) {
+    if (!current) return;
+    el.filesList.textContent = '';
+    el.filesList.classList.toggle('is-selecting', selectMode);
+    if (entries.length === 0) return;
+
+    const fragment = document.createDocumentFragment();
+    for (const item of entries) {
+      const wrap = document.createElement('div');
+      wrap.className = 'files-tile-wrap';
+      wrap.setAttribute('role', 'listitem');
+
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = 'files-tile';
+      tile.dataset.path = item.path;
+      tile.dataset.kind = item.kind || 'other';
+      const selectable = item.kind === 'image';
+      if (selectMode && selectable && selected.has(item.path)) tile.classList.add('is-selected');
+      if (selectMode && !selectable) tile.classList.add('is-unselectable');
+      const action = selectMode
+        ? selectable
+          ? selected.has(item.path) ? 'Deselect' : 'Select'
+          : ''
+        : item.type === 'folder' ? 'Open folder' : 'Open';
+      tile.setAttribute('aria-label', `${action ? `${action} ` : ''}${item.name}`.trim());
+
+      const preview = document.createElement('span');
+      preview.className = 'files-tile-preview';
+
+      const wantsThumb = item.kind === 'image' || item.kind === 'video';
+      const thumb = wantsThumb ? thumbCache.get(item.path) : undefined;
+      if (wantsThumb && typeof thumb === 'string' && thumb.startsWith('data:image/')) {
+        const img = document.createElement('img');
+        img.className = 'files-tile-img';
+        img.alt = '';
+        img.draggable = false;
+        img.loading = 'lazy';
+        img.src = thumb;
+        preview.appendChild(img);
+      } else {
+        if (wantsThumb && thumb === undefined) preview.classList.add('is-loading');
+        preview.appendChild(makeIcon(item.kind));
+      }
+
+      if (item.kind === 'video') {
+        const play = document.createElement('span');
+        play.className = 'files-tile-play';
+        play.setAttribute('aria-hidden', 'true');
+        play.textContent = '▶';
+        preview.appendChild(play);
+      }
+
+      const name = document.createElement('span');
+      name.className = 'files-tile-name';
+      name.textContent = item.name;
+
+      const check = document.createElement('span');
+      check.className = 'files-tile-check';
+      check.setAttribute('aria-hidden', 'true');
+      if (selectMode && selectable && selected.has(item.path)) check.textContent = '✓';
+
+      tile.append(preview, name, check);
+      tile.addEventListener('click', () => onTileClick(item));
+
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'files-tile-more';
+      more.textContent = '⋯';
+      more.setAttribute('aria-label', `Actions for ${item.name}`);
+      more.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openActions(item);
+      });
+
+      wrap.append(tile, more);
+      fragment.appendChild(wrap);
+    }
+    el.filesList.appendChild(fragment);
+
+    if (requestThumbs) requestThumbnails(entries);
+  }
+
+  async function requestThumbnails(entries) {
+    const paths = [];
+    for (const entry of entries) {
+      if ((entry.kind === 'image' || entry.kind === 'video') &&
+          !thumbCache.has(entry.path) && !thumbPending.has(entry.path)) {
+        paths.push(entry.path);
+      }
+    }
+    if (paths.length === 0 || !ctx) return;
+
+    const token = ++thumbRequestToken;
+    const pathAtRequest = current ? current.path : null;
+    const pageAtRequest = page;
+    for (const itemPath of paths) thumbPending.add(itemPath);
+
+    const res = await ctx.apiFetch('/api/files/thumbnails', {
+      method: 'POST',
+      body: { paths },
     });
+    for (const itemPath of paths) thumbPending.delete(itemPath);
 
-    const more = document.createElement('button');
-    more.type = 'button';
-    more.className = 'files-row-more';
-    more.textContent = '⋯';
-    more.setAttribute('aria-label', `Rename or move ${entry.name}`);
-    more.addEventListener('click', () => openActions(item));
+    if (res.ok && res.data && res.data.thumbs && typeof res.data.thumbs === 'object') {
+      for (const itemPath of paths) {
+        const value = res.data.thumbs[itemPath];
+        thumbCache.set(itemPath, typeof value === 'string' && value.startsWith('data:image/') ? value : null);
+      }
+    } else {
+      for (const itemPath of paths) thumbCache.set(itemPath, null);
+    }
 
-    row.append(main, more);
-    return row;
+    if (token === thumbRequestToken && active && current &&
+        current.path === pathAtRequest && page === pageAtRequest) {
+      renderGridTiles(currentPageEntries(), { requestThumbs: false });
+    }
   }
 
   function renderList() {
@@ -384,15 +630,22 @@
     el.filesLocation.textContent = current.path || '';
     el.filesLocation.title = current.path || '';
     el.filesUp.disabled = !current.parent;
+    el.sort.value = sortOption;
+
+    const all = Array.isArray(current.entries) ? current.entries : [];
+    const entries = sortedEntries();
+    const total = entries.length;
+    const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (page >= totalPages) page = totalPages - 1;
+    if (page < 0) page = 0;
+    const start = page * PAGE_SIZE;
+    const pageEntries = entries.slice(start, start + PAGE_SIZE);
 
     const filter = query.trim().toLowerCase();
-    const all = Array.isArray(current.entries) ? current.entries : [];
-    const visible = filter ? all.filter((entry) => String(entry.name).toLowerCase().includes(filter)) : all;
     const folderCount = all.filter((entry) => entry.type === 'folder').length;
     const fileCount = all.length - folderCount;
-
     if (filter) {
-      setText(el.filesSummary, `${visible.length} of ${all.length} item${all.length === 1 ? '' : 's'}`);
+      setText(el.filesSummary, `${total} of ${all.length} item${all.length === 1 ? '' : 's'}`);
     } else {
       setText(el.filesSummary, `${folderCount} folder${folderCount === 1 ? '' : 's'} · ${fileCount} file${fileCount === 1 ? '' : 's'}`);
     }
@@ -405,17 +658,26 @@
       setText(el.filesTruncated, '');
     }
 
-    el.filesList.textContent = '';
-    if (visible.length === 0) {
+    if (total > 0) {
+      setText(el.pageInfo, `${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${total} · Page ${page + 1} of ${totalPages}`);
+      el.pagePrev.disabled = page <= 0;
+      el.pageNext.disabled = page >= totalPages - 1;
+    } else {
+      setText(el.pageInfo, 'Page 1 of 1');
+      el.pagePrev.disabled = true;
+      el.pageNext.disabled = true;
+    }
+
+    updateSelectionUi();
+
+    if (total === 0) {
       if (filter) showEmptyState('No matches', 'Try a different filter.');
       else showEmptyState('This folder is empty', 'Nothing to show here.');
       return;
     }
 
     el.filesEmpty.hidden = true;
-    const fragment = document.createDocumentFragment();
-    for (const entry of visible) fragment.appendChild(buildRow(entry));
-    el.filesList.appendChild(fragment);
+    renderGridTiles(pageEntries);
   }
 
   // -------------------------------------------------------------------------
@@ -443,7 +705,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Viewer
+  // Viewer (single file or gallery with Prev / Next)
   // -------------------------------------------------------------------------
 
   function showViewerMessage(message) {
@@ -517,119 +779,150 @@
     if (note) addMetaRow('Preview', note);
   }
 
-  async function openViewer(entry) {
+  function updateViewerNav() {
+    const total = viewerState.gallery.length;
+    if (!el.viewerNav) return;
+    el.viewerNav.hidden = total <= 1;
+    setText(el.viewerCounter, `${viewerState.index + 1} / ${Math.max(1, total)}`);
+    el.viewerPrev.disabled = viewerState.index <= 0;
+    el.viewerNext.disabled = viewerState.index >= total - 1;
+  }
+
+  function openViewer(entry, gallery) {
     if (!entry) return;
     closeActions({ restore: false });
-    resetViewerMedia();
-
+    const list = Array.isArray(gallery) && gallery.length > 0 ? gallery : [entry];
+    let index = list.findIndex((item) => item.path === entry.path);
+    if (index < 0) index = 0;
     viewerState.open = true;
+    viewerState.gallery = list;
+    viewerState.index = index;
+    viewerState.returnFocus = setReturnFocus(document.activeElement);
+    el.viewerOverlay.hidden = false;
+    showViewerAt(index, { preserveFocus: true });
+  }
+
+  function showViewerAt(index, { preserveFocus = false } = {}) {
+    if (!viewerState.open) return;
+    const gallery = viewerState.gallery;
+    if (index < 0 || index >= gallery.length) return;
+    const entry = gallery[index];
+    const hadFocus = preserveFocus ? null : document.activeElement;
+    viewerState.index = index;
     viewerState.entry = entry;
     viewerState.seq += 1;
-    viewerState.returnFocus = setReturnFocus(document.activeElement);
     const seq = viewerState.seq;
 
+    resetViewerMedia();
     setText(el.viewerName, entry.name);
     setText(el.viewerSubtitle, kindLabel(entry.kind));
-    el.viewerOverlay.hidden = false;
     el.viewerLoading.hidden = false;
     setText(el.viewerLoading, 'Opening…');
-    setText(el.viewerMessage, '');
-    el.viewerMessage.hidden = true;
     renderViewerMeta(entry);
+    updateViewerNav();
 
     const path = entryPath(entry);
 
-    if (entry.kind === 'text') {
-      const res = await ctx.apiFetch('/api/files/text', { method: 'POST', body: { path } });
-      if (seq !== viewerState.seq || !viewerState.open) return;
-      if (!res.ok) {
-        showViewerMessage(res.error || 'Could not read this file.');
+    (async () => {
+      if (entry.kind === 'text') {
+        const res = await ctx.apiFetch('/api/files/text', { method: 'POST', body: { path } });
+        if (seq !== viewerState.seq || !viewerState.open) return;
+        if (!res.ok) {
+          showViewerMessage(res.error || 'Could not read this file.');
+          return;
+        }
+        el.viewerLoading.hidden = true;
+        el.viewerText.textContent = res.data.text;
+        el.viewerText.hidden = false;
+        if (res.data.truncated) renderViewerMeta(entry, 'Showing the first 256 KB');
         return;
       }
-      el.viewerLoading.hidden = true;
-      el.viewerText.textContent = res.data.text;
-      el.viewerText.hidden = false;
-      if (res.data.truncated) {
-        renderViewerMeta(entry, 'Showing the first 256 KB');
+
+      if (entry.kind === 'image' || entry.kind === 'audio' || entry.kind === 'video' || entry.kind === 'pdf') {
+        const res = await ctx.apiFetch('/api/files/ticket', { method: 'POST', body: { path, download: false } });
+        if (seq !== viewerState.seq || !viewerState.open) return;
+        if (!res.ok) {
+          showViewerMessage(res.error || 'Could not open this file.');
+          return;
+        }
+        const url = res.data.url;
+
+        if (entry.kind === 'image') {
+          const image = el.viewerImage;
+          image.alt = entry.name;
+          image.onload = () => {
+            if (seq !== viewerState.seq) return;
+            el.viewerLoading.hidden = true;
+          };
+          image.onerror = () => {
+            if (seq !== viewerState.seq) return;
+            image.hidden = true;
+            showViewerMessage("This image couldn't be displayed. The format may not be supported.");
+          };
+          image.src = url;
+          image.hidden = false;
+          return;
+        }
+
+        if (entry.kind === 'audio' || entry.kind === 'video') {
+          const media = entry.kind === 'video' ? el.viewerVideo : el.viewerAudio;
+          viewerState.media = media;
+          media.onloadedmetadata = () => {
+            if (seq !== viewerState.seq) return;
+            el.viewerLoading.hidden = true;
+          };
+          media.oncanplay = () => {
+            if (seq !== viewerState.seq) return;
+            el.viewerLoading.hidden = true;
+          };
+          media.onerror = () => {
+            if (seq !== viewerState.seq) return;
+            media.hidden = true;
+            showViewerMessage(
+              entry.kind === 'video'
+                ? "This browser can't play this video. The format or codec may not be supported."
+                : "This browser can't play this audio file. The format or codec may not be supported.",
+            );
+          };
+          media.src = url;
+          media.hidden = false;
+          try { media.load(); } catch { /* ignore */ }
+          return;
+        }
+
+        el.viewerPdfLink.href = url;
+        el.viewerPdf.hidden = false;
+        el.viewerLoading.hidden = true;
+        return;
       }
-      return;
+
+      showViewerMessage('No preview is available for this file type.');
+    })();
+
+    if (!preserveFocus && hadFocus instanceof HTMLElement && document.contains(hadFocus)) {
+      // Moving to the next/previous file should keep keyboard focus on the
+      // navigation button that was pressed.
+      restoreFocus(hadFocus);
     }
-
-    if (entry.kind === 'image' || entry.kind === 'audio' || entry.kind === 'video' || entry.kind === 'pdf') {
-      const res = await ctx.apiFetch('/api/files/ticket', { method: 'POST', body: { path, download: false } });
-      if (seq !== viewerState.seq || !viewerState.open) return;
-      if (!res.ok) {
-        showViewerMessage(res.error || 'Could not open this file.');
-        return;
-      }
-      const url = res.data.url;
-
-      if (entry.kind === 'image') {
-        const image = el.viewerImage;
-        image.alt = entry.name;
-        image.onload = () => {
-          if (seq !== viewerState.seq) return;
-          el.viewerLoading.hidden = true;
-        };
-        image.onerror = () => {
-          if (seq !== viewerState.seq) return;
-          image.hidden = true;
-          showViewerMessage("This image couldn't be displayed. The format may not be supported.");
-        };
-        image.src = url;
-        image.hidden = false;
-        return;
-      }
-
-      if (entry.kind === 'audio' || entry.kind === 'video') {
-        const media = entry.kind === 'video' ? el.viewerVideo : el.viewerAudio;
-        viewerState.media = media;
-        media.onloadedmetadata = () => {
-          if (seq !== viewerState.seq) return;
-          el.viewerLoading.hidden = true;
-        };
-        media.oncanplay = () => {
-          if (seq !== viewerState.seq) return;
-          el.viewerLoading.hidden = true;
-        };
-        media.onerror = () => {
-          if (seq !== viewerState.seq) return;
-          media.hidden = true;
-          showViewerMessage(
-            entry.kind === 'video'
-              ? "This browser can't play this video. The format or codec may not be supported."
-              : "This browser can't play this audio file. The format or codec may not be supported.",
-          );
-        };
-        media.src = url;
-        media.hidden = false;
-        try { media.load(); } catch { /* ignore */ }
-        return;
-      }
-
-      // PDF: open in the phone's PDF viewer / download app via the ticket URL.
-      el.viewerPdfLink.href = url;
-      el.viewerPdf.hidden = false;
-      el.viewerLoading.hidden = true;
-      return;
-    }
-
-    showViewerMessage('No preview is available for this file type.');
   }
 
   function closeViewer({ restore = true } = {}) {
     if (!viewerState.open) {
       resetViewerMedia();
       el.viewerOverlay.hidden = true;
+      updateViewerNav();
       return;
     }
     viewerState.seq += 1;
     viewerState.open = false;
     viewerState.entry = null;
+    viewerState.gallery = [];
+    viewerState.index = 0;
     const focus = viewerState.returnFocus;
     viewerState.returnFocus = null;
     resetViewerMedia();
     el.viewerOverlay.hidden = true;
+    updateViewerNav();
     if (restore) restoreFocus(focus);
   }
 
@@ -650,7 +943,6 @@
     el.renameInput.value = entry.name;
     el.renameOverlay.hidden = false;
 
-    // Select the base name (without extension) for files.
     const value = entry.name;
     let selectEnd = value.length;
     if (entry.type !== 'folder') {
@@ -923,30 +1215,41 @@
   }
 
   function onKeyDown(event) {
-    if (event.key !== 'Escape') return;
-    if (moveState.open) {
-      event.preventDefault();
-      closeMove();
+    if (event.key === 'Escape') {
+      if (moveState.open) {
+        event.preventDefault();
+        closeMove();
+        return;
+      }
+      if (renameState.open) {
+        event.preventDefault();
+        closeRename();
+        return;
+      }
+      if (actionsState.entry) {
+        event.preventDefault();
+        closeActions();
+        return;
+      }
+      if (viewerState.open) {
+        event.preventDefault();
+        closeViewer();
+      }
       return;
     }
-    if (renameState.open) {
-      event.preventDefault();
-      closeRename();
-      return;
-    }
-    if (viewerState.open) {
-      event.preventDefault();
-      closeViewer();
-      return;
-    }
-    if (actionsState.entry) {
-      event.preventDefault();
-      closeActions();
+
+    if (viewerState.open && !moveState.open && !renameState.open && !actionsState.entry) {
+      if (event.key === 'ArrowLeft' && viewerState.index > 0) {
+        event.preventDefault();
+        showViewerAt(viewerState.index - 1);
+      } else if (event.key === 'ArrowRight' && viewerState.index < viewerState.gallery.length - 1) {
+        event.preventDefault();
+        showViewerAt(viewerState.index + 1);
+      }
     }
   }
 
   function wireEvents() {
-    // Main list controls.
     el.up.addEventListener('click', () => {
       if (current && current.parent) loadDirectory(current.parent);
     });
@@ -956,8 +1259,33 @@
     });
     el.search.addEventListener('input', () => {
       query = el.search.value || '';
+      page = 0;
       renderList();
     });
+    el.sort.addEventListener('change', () => {
+      const next = el.sort.value;
+      sortOption = SORT_VALUES.has(next) ? next : 'name-asc';
+      storeSort(sortOption);
+      page = 0;
+      renderList();
+    });
+    el.pagePrev.addEventListener('click', () => {
+      if (page <= 0) return;
+      page -= 1;
+      renderList();
+      el.filesScroll.scrollTop = 0;
+    });
+    el.pageNext.addEventListener('click', () => {
+      if (!current) return;
+      const totalPages = Math.max(1, Math.ceil(sortedEntries().length / PAGE_SIZE));
+      if (page >= totalPages - 1) return;
+      page += 1;
+      renderList();
+      el.filesScroll.scrollTop = 0;
+    });
+    el.select.addEventListener('click', () => toggleSelectMode());
+    el.selectionCancel.addEventListener('click', () => toggleSelectMode(false));
+    el.selectionOpen.addEventListener('click', openSelectedImages);
 
     // Actions sheet.
     el.actionsClose.addEventListener('click', () => closeActions());
@@ -986,6 +1314,12 @@
     el.viewerMove.addEventListener('click', () => {
       if (viewerState.entry) openMove(viewerState.entry);
     });
+    el.viewerPrev.addEventListener('click', () => {
+      if (viewerState.index > 0) showViewerAt(viewerState.index - 1);
+    });
+    el.viewerNext.addEventListener('click', () => {
+      if (viewerState.index < viewerState.gallery.length - 1) showViewerAt(viewerState.index + 1);
+    });
 
     // Rename.
     el.renameForm.addEventListener('submit', submitRename);
@@ -1009,10 +1343,6 @@
     el.moveHere.addEventListener('click', moveHere);
 
     document.addEventListener('keydown', onKeyDown);
-
-    // A network failure while opening media leaves the element in an error
-    // state; the handlers above show the message. Also handle stalled loads
-    // when the tab is about to go away (pagehide calls onPageHide).
   }
 
   // -------------------------------------------------------------------------
@@ -1023,6 +1353,7 @@
     if (initialized) return;
     ctx = context || {};
     initialized = true;
+    el.sort.value = sortOption;
     wireEvents();
   }
 
@@ -1048,6 +1379,7 @@
     loadSeq += 1;
     viewerState.seq += 1;
     moveState.seq += 1;
+    thumbRequestToken += 1;
     forceCloseAll(false);
   }
 
@@ -1056,6 +1388,7 @@
     loadSeq += 1;
     viewerState.seq += 1;
     moveState.seq += 1;
+    thumbRequestToken += 1;
     forceCloseAll(false);
   }
 

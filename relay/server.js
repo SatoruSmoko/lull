@@ -28,6 +28,7 @@ const PAIR_WINDOW_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 4096;
 const MAX_FILE_BODY_BYTES = 32 * 1024;
 const MAX_AGENT_RESULT_BYTES = 2 * 1024 * 1024;
+const MAX_THUMBNAIL_PATHS = 30;
 const MAX_POLL_WAIT_MS = 25000;
 const DEFAULT_AGENT_ONLINE_MS = 45000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
@@ -890,6 +891,26 @@ function createRelayServer({
           'filesMove',
           { source: value.source, destinationDir: value.destinationDir, conflict },
           'Could not move that item.',
+        );
+        return;
+      }
+      case '/api/files/thumbnails': {
+        if (
+          !Array.isArray(value.paths) ||
+          value.paths.length > MAX_THUMBNAIL_PATHS ||
+          !value.paths.every((entry) => validPhonePath(entry))
+        ) {
+          sendJson(res, 400, {
+            ok: false,
+            error: `paths must be an array of up to ${MAX_THUMBNAIL_PATHS} file paths.`,
+          });
+          return;
+        }
+        await runRelayFileCommand(
+          res,
+          'filesThumbnails',
+          { paths: value.paths },
+          'Could not load file previews.',
         );
         return;
       }

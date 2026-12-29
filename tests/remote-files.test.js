@@ -9,6 +9,7 @@ const path = require('node:path');
 
 const { createRemoteControl } = require('../src/remote');
 const { createFileManager } = require('../src/files');
+const { createThumbnailService } = require('../src/thumbnails');
 
 async function makeTempDir(t) {
   const created = await fsp.mkdtemp(path.join(os.tmpdir(), 'lull-remote-files-test-'));
@@ -30,6 +31,7 @@ async function startServer(t) {
     knownFolders: { home: root },
     log: { warn() {}, error() {} },
   });
+  const thumbnailService = createThumbnailService({ log: { warn() {}, error() {} } });
   const log = { warn() {}, error() {} };
   const actions = {
     filesRoots: () => fileManager.listRoots(),
@@ -38,6 +40,7 @@ async function startServer(t) {
     filesText: (p) => fileManager.readText(p),
     filesRename: (p, name) => fileManager.renameEntry(p, name),
     filesMove: (payload) => fileManager.moveEntry(payload),
+    filesThumbnails: (paths) => thumbnailService.getThumbnails(paths),
     filesOpenStream: (p, range, options) => fileManager.openStream(p, range, options),
   };
   const remote = createRemoteControl({
@@ -258,6 +261,26 @@ test('LAN files API: ticket-only content with HEAD, Range, 416 and safe headers'
   assert.equal(response.status, 404);
   const missing = await response.json();
   assert.equal(missing.ok, false);
+});
+
+test('LAN files API: thumbnails for images/videos and validation', async (t) => {
+  const { base, token, root } = await startServer(t);
+  const icon = path.join(root, 'photo.png');
+  await fsp.copyFile(path.join(__dirname, '..', 'assets', 'icon.png'), icon);
+  const text = path.join(root, 'note.txt');
+  await write(text, 'hello');
+
+  let result = await apiJson(base, token, '/api/files/thumbnails', { body: { paths: [icon, text] } });
+  assert.equal(result.response.status, 200);
+  assert.match(result.data.data.thumbs[icon], /^data:image\/jpeg;base64,/);
+  assert.equal(result.data.data.thumbs[text], null);
+
+  result = await apiJson(base, token, '/api/files/thumbnails', { body: { paths: 'nope' } });
+  assert.equal(result.response.status, 400);
+  result = await apiJson(base, token, '/api/files/thumbnails', {
+    body: { paths: Array.from({ length: 31 }, (_, i) => `${icon}${i}`) },
+  });
+  assert.equal(result.response.status, 400);
 });
 
 test('LAN files API: JSON body limit is 32 KB for files', async (t) => {
